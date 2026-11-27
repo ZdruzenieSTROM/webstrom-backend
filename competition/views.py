@@ -10,6 +10,7 @@ from typing import Optional
 from django.core.exceptions import ValidationError as CoreValidationError
 from django.core.files import File
 # pylint: disable=unused-argument
+from django.db.models import Prefetch
 from django.db.models.manager import BaseManager
 from django.http import FileResponse, Http404, HttpResponse
 from django_filters import BooleanFilter, Filter, FilterSet, ModelChoiceFilter
@@ -105,6 +106,27 @@ def parse_corrected_solution_file_name(file_name: str):
             f'Riešenie pre registráciu používateľa s id {registration_pk} '
             f'a úlohy id {problem_pk} neexistuje'
         ) from e
+
+
+def optimize_problem_queryset(queryset, user):
+    """
+    Pridá k querysetu úloh všetko, čo ProblemSerializer potrebuje,
+    aby sa pri zoznamoch nerobili dotazy pre každú úlohu.
+    """
+    queryset = Problem.with_solution_counts(queryset).prefetch_related(
+        Prefetch('comment_set', queryset=Comment.objects.all()),
+    )
+    if user.is_authenticated and hasattr(user, 'profile'):
+        queryset = queryset.prefetch_related(
+            Prefetch(
+                'solution_set',
+                queryset=Solution.objects.filter(
+                    semester_registration__profile=user.profile
+                ).select_related('late_tag').order_by('-uploaded_at'),
+                to_attr='user_solutions'
+            )
+        )
+    return queryset
 
 
 class ModelViewSetWithSerializerContext(viewsets.ModelViewSet):
@@ -260,6 +282,12 @@ class ProblemViewSet(ModelViewSetWithSerializerContext):
         'text', 'series__semester__competition__name', 'series__semester__year', 'order']
     ordering_fields = ['order', 'series__order', 'series__deadline']
     ordering = ['series__deadline', 'order']
+
+    def get_queryset(self):
+        queryset = super().get_queryset().select_related(
+            'series__semester__competition'
+        ).prefetch_related('series__semester__competition__permission_group')
+        return optimize_problem_queryset(queryset, self.request.user)
 
     def perform_create(self, serializer):
         """
@@ -561,6 +589,19 @@ class SeriesViewSet(ModelViewSetWithSerializerContext):
     search_fields = ['semester__competition__name', 'semester__year']
     ordering_fields = ['deadline']
     ordering = ['-deadline']
+
+    def get_queryset(self):
+        return super().get_queryset().select_related(
+            'semester__competition'
+        ).prefetch_related(
+            'semester__late_tags',
+            'semester__competition__permission_group',
+            Prefetch(
+                'problems',
+                queryset=optimize_problem_queryset(
+                    Problem.objects.all(), self.request.user)
+            ),
+        )
 
     def perform_create(self, serializer):
         """
