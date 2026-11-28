@@ -7,6 +7,7 @@ jobs:
     uses: ./.github/workflows/reusable-deploy.yml
     with:
       project_name: webstrom-test
+      docker_network: 'webstrom-test-network'
       backend_port: '8920'
       static_port: '8921'
       django_settings_module: 'webstrom.settings_test'

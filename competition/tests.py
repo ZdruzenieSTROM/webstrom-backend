@@ -1,10 +1,25 @@
+import shutil
+import tempfile
+import zipfile
 from datetime import datetime, timezone
+from io import BytesIO
 
+from django.contrib.auth import get_user_model
+from django.core.exceptions import ValidationError
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import connection
+from django.db.models import Count
+from django.test import SimpleTestCase, TestCase
 from django.test.utils import CaptureQueriesContext
+from django.urls import reverse
 from rest_framework.test import APITestCase
 
 from competition import models
+from competition.results import semester_results, series_results
+from competition.utils import sum_methods
+from competition.utils.validations import validate_points
+from competition.views import (parse_corrected_solution_file_name,
+                               parse_corrected_solution_name_parts)
 from tests.test_utils import PermissionTestMixin, get_app_fixtures
 
 series_expected_keys = [
@@ -203,6 +218,15 @@ class TestSemester(APITestCase, PermissionTestMixin):
         self.assertTrue(len(response.json()) > 0)
         results_row_assert_format(self, response.json()[0], 2)
 
+    def test_results_query_count_does_not_grow_with_rows(self):
+        '''výsledkovky sa počítajú pevným počtom dotazov, nie dotazom na každú bunku'''
+        semester = models.Semester.objects.get(pk=0)
+        with self.assertNumQueries(6):
+            self.assertTrue(len(semester_results(semester)) > 1)
+        series = semester.series_set.first()
+        with self.assertNumQueries(3):
+            self.assertTrue(len(series_results(series)) > 1)
+
     def test_update_permissions(self):
         ''' update permission OK '''
         self.check_permissions(self.URL_PREFIX + '/0/',
@@ -384,6 +408,414 @@ class TestSolution(APITestCase, PermissionTestMixin):
                                self.ONLY_STAFF_OK_RESPONSES, {})
         vote = models.Solution.objects.get(pk=0).vote
         self.assertEqual(vote, 0)
+
+
+class TestAdminSearch(TestCase):
+    """Searching in admin changelists must not crash on FK search fields"""
+
+    def setUp(self):
+        user = get_user_model()(
+            email='admin@example.com', is_staff=True, is_superuser=True)
+        user.save()
+        self.client.force_login(user)
+
+    def test_search(self):
+        for model in ('eventregistration', 'solution', 'comment'):
+            with self.subTest(model=model):
+                response = self.client.get(
+                    reverse(f'admin:competition_{model}_changelist'),
+                    {'q': 'matej'})
+                self.assertEqual(response.status_code, 200)
+
+
+class TestNegativePoints(SimpleTestCase):
+    '''Záporné body za riešenie'''
+
+    def test_validate_points_range(self):
+        for value in (-9, -1, 0, 9):
+            validate_points(value)
+        for value in (-10, 10):
+            with self.assertRaises(ValidationError):
+                validate_points(value)
+
+    def test_simple_sum_with_negative(self):
+        self.assertEqual(sum_methods.series_simple_sum([5, -2, 3, 0]), 6)
+
+    def test_weighted_points_bonus_only_from_positive(self):
+        self.assertEqual(sum_methods.weighted_points(4, 2), 8)
+        self.assertEqual(sum_methods.weighted_points(4, 0), 0)
+        self.assertEqual(sum_methods.weighted_points(-3, 2), -3)
+        self.assertEqual(sum_methods.weighted_points(-3, 1), -3)
+        self.assertEqual(sum_methods.weighted_points(-3, 0), -3)
+
+    def test_weighted_sum_with_negative(self):
+        # zoradené: [9, 5, 3, 2, 0, -2], váhy [1, 2, 1, 1, 1, 0]
+        self.assertEqual(
+            sum_methods.series_general_weighted_sum(
+                [3, -2, 9, 0, 5, 2], [1, 2, 1, 1, 1, 0]),
+            9 + 10 + 3 + 2 + 0 - 2)
+        # záporné body sa pri váhe 2 nenásobia
+        self.assertEqual(
+            sum_methods.series_general_weighted_sum(
+                [-1, -4, -2, 3], [1, 1, 2, 1]),
+            3 - 1 - 2 - 4)
+
+
+class TestParseCorrectedSolutionFileName(TestCase):
+    '''Parsovanie bodov z názvu opraveného riešenia'''
+
+    fixtures = get_app_fixtures([
+        'base',
+        'competition',
+        'personal',
+        'user'
+    ])
+
+    def _file_name(self, points):
+        solution = models.Solution.objects.get(pk=0)
+        return (f'{points}-Meno-{solution.problem_id}'
+                f'-{solution.semester_registration_id}.pdf'), solution
+
+    def test_positive_points(self):
+        file_name, solution = self._file_name(7)
+        score, _, parsed = parse_corrected_solution_file_name(file_name)
+        self.assertEqual(score, 7)
+        self.assertEqual(parsed, solution)
+
+    def test_negative_points(self):
+        file_name, solution = self._file_name(-3)
+        score, _, parsed = parse_corrected_solution_file_name(file_name)
+        self.assertEqual(score, -3)
+        self.assertEqual(parsed, solution)
+
+    def test_out_of_range_points(self):
+        file_name, _ = self._file_name(-10)
+        with self.assertRaises(ValidationError):
+            parse_corrected_solution_file_name(file_name)
+
+    def test_negative_score_counted_as_zero_in_histogram(self):
+        solution = models.Solution.objects.get(pk=0)
+        zero_count_before = solution.problem.get_stats()['histogram'][0]['count']
+        solution.score = -2
+        solution.full_clean()
+        solution.save()
+        stats = solution.problem.get_stats()
+        histogram = stats['histogram']
+        self.assertEqual([item['score'] for item in histogram], list(range(10)))
+        self.assertEqual(histogram[0]['count'], zero_count_before + 1)
+        self.assertGreaterEqual(stats['mean'], 0)
+
+
+PDF_CONTENT = (b'%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\n'
+               b'trailer\n<< /Root 1 0 R >>\n%%EOF\n')
+
+
+def make_zip(files: dict) -> bytes:
+    stream = BytesIO()
+    with zipfile.ZipFile(stream, 'w') as archive:
+        for path, content in files.items():
+            archive.writestr(path, content)
+    return stream.getvalue()
+
+
+class TestParseCorrectedSolutionName(SimpleTestCase):
+    '''parse_corrected_solution_name_parts'''
+
+    def test_basic(self):
+        self.assertEqual(
+            parse_corrected_solution_name_parts('5-JanNovak-12-34.pdf'), (5, 12, 34))
+
+    def test_ignores_folders(self):
+        self.assertEqual(
+            parse_corrected_solution_name_parts('opravene/Do24Hodin/5-JanNovak-12-34.pdf'),
+            (5, 12, 34))
+        self.assertEqual(
+            parse_corrected_solution_name_parts('opravene\\5-JanNovak-12-34.pdf'), (5, 12, 34))
+
+    def test_uppercase_extension(self):
+        self.assertEqual(
+            parse_corrected_solution_name_parts('5-JanNovak-12-34.PDF'), (5, 12, 34))
+
+    def test_dash_in_name(self):
+        self.assertEqual(
+            parse_corrected_solution_name_parts('5-JanaNovák-Kováčová-12-34.pdf'), (5, 12, 34))
+
+    def test_does_not_strip_characters_from_ids(self):
+        with self.assertRaisesMessage(ValidationError, '34_corrected'):
+            parse_corrected_solution_name_parts('5-JanNovak-12-34_corrected.pdf')
+
+    def test_too_few_parts(self):
+        with self.assertRaisesMessage(ValidationError, 'nie je v správnom formáte'):
+            parse_corrected_solution_name_parts('5-12-34.pdf')
+        with self.assertRaisesMessage(ValidationError, 'nie je v správnom formáte'):
+            parse_corrected_solution_name_parts('JanNovak-34.pdf')
+
+    def test_without_score(self):
+        with self.assertRaisesMessage(ValidationError, 'nie je v správnom formáte'):
+            parse_corrected_solution_name_parts('JanNovak-12-34.pdf')
+        with self.assertRaisesMessage(ValidationError, 'Prvá časť názvu (body) "Jana"'):
+            parse_corrected_solution_name_parts('Do24Hodin/Jana-Kovacova-12-34.pdf')
+
+    def test_only_extension(self):
+        for file_name in ('.pdf', 'opravene/.pdf', '.PDF'):
+            with self.assertRaisesMessage(ValidationError, 'nie je v správnom formáte'):
+                parse_corrected_solution_name_parts(file_name)
+
+    def test_negative_score(self):
+        self.assertEqual(
+            parse_corrected_solution_name_parts('Do24Hodin/-3-JanNovak-12-34.pdf'), (-3, 12, 34))
+
+    def test_score_out_of_range(self):
+        with self.assertRaises(ValidationError):
+            parse_corrected_solution_name_parts('12-JanNovak-12-34.pdf')
+        with self.assertRaises(ValidationError):
+            parse_corrected_solution_name_parts('-10-JanNovak-12-34.pdf')
+
+
+class TestUploadCorrectedSolutions(APITestCase, PermissionTestMixin):
+    '''competition/problem/<pk>/upload-corrected'''
+    # pylint: disable=too-many-public-methods
+
+    fixtures = get_app_fixtures([
+        'base',
+        'user',
+        'personal',
+        'competition'
+    ])
+
+    def setUp(self):
+        self.create_users()
+        self.problem = (models.Problem.objects
+                        .annotate(solution_count=Count('solution'))
+                        .filter(solution_count__gte=2)
+                        .order_by('pk')
+                        .first())
+        self.solutions = list(
+            self.problem.solution_set.order_by('pk')[:2])
+        for solution in self.solutions:
+            solution.score = None
+            solution.save()
+        self.other_solution = (models.Solution.objects
+                               .exclude(problem=self.problem)
+                               .order_by('pk')
+                               .first())
+
+        self.storage_dir = tempfile.mkdtemp()
+        storage = models.private_storage
+        self.original_location = storage._location  # pylint: disable=protected-access
+        storage._location = self.storage_dir  # pylint: disable=protected-access
+        storage.__dict__.pop('base_location', None)
+        storage.__dict__.pop('location', None)
+
+    def tearDown(self):
+        storage = models.private_storage
+        storage._location = self.original_location  # pylint: disable=protected-access
+        storage.__dict__.pop('base_location', None)
+        storage.__dict__.pop('location', None)
+        shutil.rmtree(self.storage_dir, ignore_errors=True)
+
+    def url(self, problem=None):
+        return f'/api/competition/problem/{(problem or self.problem).pk}/upload-corrected/'
+
+    @staticmethod
+    def name(solution, score=5):
+        return f'{score}-JanNovak-{solution.problem_id}-{solution.semester_registration_id}.pdf'
+
+    def upload(self, content: bytes, user='strom', filename='opravene.zip'):
+        client = self.get_client(user)
+        return client.post(
+            self.url(),
+            {'file': SimpleUploadedFile(filename, content)},
+            format='multipart')
+
+    def assert_nothing_saved(self):
+        for solution in self.solutions:
+            solution.refresh_from_db()
+            self.assertIsNone(solution.score)
+            self.assertFalse(solution.corrected_solution)
+
+    def test_files_in_root(self):
+        response = self.upload(make_zip({
+            self.name(self.solutions[0], 5): PDF_CONTENT,
+            self.name(self.solutions[1], 7): PDF_CONTENT,
+        }))
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(len(response.json()['uploaded']), 2)
+        self.assertEqual(response.json()['skipped'], [])
+        self.solutions[0].refresh_from_db()
+        self.solutions[1].refresh_from_db()
+        self.assertEqual(self.solutions[0].score, 5)
+        self.assertEqual(self.solutions[1].score, 7)
+        self.assertTrue(self.solutions[0].corrected_solution)
+
+    def test_files_in_subfolders(self):
+        response = self.upload(make_zip({
+            'opravene/' + self.name(self.solutions[0], 3): PDF_CONTENT,
+            'opravene/Do24Hodin/' + self.name(self.solutions[1], 4): PDF_CONTENT,
+        }))
+        self.assertEqual(response.status_code, 200, response.content)
+        self.solutions[0].refresh_from_db()
+        self.solutions[1].refresh_from_db()
+        self.assertEqual(self.solutions[0].score, 3)
+        self.assertEqual(self.solutions[1].score, 4)
+
+    def test_uppercase_extension(self):
+        response = self.upload(make_zip({
+            self.name(self.solutions[0]).replace('.pdf', '.PDF'): PDF_CONTENT,
+        }))
+        self.assertEqual(response.status_code, 200, response.content)
+        self.solutions[0].refresh_from_db()
+        self.assertEqual(self.solutions[0].score, 5)
+
+    def test_non_pdf_is_skipped(self):
+        response = self.upload(make_zip({
+            self.name(self.solutions[0]): PDF_CONTENT,
+            'poznamky.txt': b'ahoj',
+        }))
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(len(response.json()['uploaded']), 1)
+        self.assertEqual(response.json()['skipped'][0]['filename'], 'poznamky.txt')
+
+    def test_metadata_ignored(self):
+        response = self.upload(make_zip({
+            self.name(self.solutions[0]): PDF_CONTENT,
+            '__MACOSX/._' + self.name(self.solutions[0]): b'metadata',
+            '.DS_Store': b'metadata',
+        }))
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(response.json()['skipped'], [])
+
+    def assert_only_first_saved(self, score=5):
+        self.solutions[0].refresh_from_db()
+        self.solutions[1].refresh_from_db()
+        self.assertEqual(self.solutions[0].score, score)
+        self.assertTrue(self.solutions[0].corrected_solution)
+        self.assertIsNone(self.solutions[1].score)
+        self.assertFalse(self.solutions[1].corrected_solution)
+
+    def test_mix_saves_valid_and_reports_invalid(self):
+        response = self.upload(make_zip({
+            self.name(self.solutions[0]): PDF_CONTENT,
+            f'5-JanNovak-{self.problem.pk}-abc.pdf': PDF_CONTENT,
+        }))
+        self.assertEqual(response.status_code, 200, response.content)
+        data = response.json()
+        self.assertEqual(len(data['uploaded']), 1)
+        self.assertEqual(len(data['errors']), 1)
+        self.assertIn('Posledná časť názvu (id registrácie)', data['errors'][0]['reason'])
+        self.assert_only_first_saved()
+
+    def test_only_invalid_files(self):
+        response = self.upload(make_zip({
+            f'5-JanNovak-{self.problem.pk}-abc.pdf': PDF_CONTENT,
+            self.name(self.solutions[1]): b'toto nie je pdf',
+        }))
+        self.assertEqual(response.status_code, 400)
+        data = response.json()
+        self.assertIn('Nič sa neuložilo. Počet súborov s chybou: 2.', data['detail'])
+        self.assertEqual(len(data['errors']), 2)
+        self.assert_nothing_saved()
+
+    def test_without_score_is_error(self):
+        response = self.upload(make_zip({
+            self.name(self.solutions[0]): PDF_CONTENT,
+            self.name(self.solutions[1]).split('-', 1)[1]: PDF_CONTENT,
+        }))
+        self.assertEqual(response.status_code, 200, response.content)
+        errors = response.json()['errors']
+        self.assertEqual(len(errors), 1)
+        self.assertIn('nie je v správnom formáte', errors[0]['reason'])
+        self.assert_only_first_saved()
+
+    def test_only_extension_is_error(self):
+        response = self.upload(make_zip({
+            self.name(self.solutions[0]): PDF_CONTENT,
+            'opravene/.pdf': PDF_CONTENT,
+        }))
+        self.assertEqual(response.status_code, 200, response.content)
+        errors = response.json()['errors']
+        self.assertEqual(errors[0]['filename'], 'opravene/.pdf')
+        self.assertIn('nie je v správnom formáte', errors[0]['reason'])
+        self.assert_only_first_saved()
+
+    def test_negative_score(self):
+        response = self.upload(make_zip({
+            'Do24Hodin/' + self.name(self.solutions[0], -3): PDF_CONTENT,
+        }))
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assert_only_first_saved(score=-3)
+
+    def test_only_non_pdf_files(self):
+        response = self.upload(make_zip({'poznamky.txt': b'ahoj', 'obrazok.png': b'png'}))
+        self.assertEqual(response.status_code, 400)
+        data = response.json()
+        self.assertIn('nenašlo žiadne opravené riešenie', data['detail'])
+        self.assertEqual(len(data['skipped']), 2)
+
+    def test_empty_zip(self):
+        response = self.upload(make_zip({}))
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('nenašlo žiadne opravené riešenie', response.json()['detail'])
+
+    def test_nested_zip(self):
+        inner = make_zip({self.name(self.solutions[0]): PDF_CONTENT})
+        response = self.upload(make_zip({'vnutorny.zip': inner}))
+        self.assertEqual(response.status_code, 400)
+        data = response.json()
+        self.assertIn('ZIP v ZIPe', data['skipped'][0]['reason'])
+        self.assert_nothing_saved()
+
+    def test_file_for_other_problem(self):
+        response = self.upload(make_zip({
+            self.name(self.solutions[0]): PDF_CONTENT,
+            self.name(self.other_solution): PDF_CONTENT,
+        }))
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertIn('patrí k úlohe', response.json()['errors'][0]['reason'])
+        self.assert_only_first_saved()
+        self.other_solution.refresh_from_db()
+        self.assertFalse(self.other_solution.corrected_solution)
+
+    def test_duplicate_solution_saves_neither(self):
+        response = self.upload(make_zip({
+            self.name(self.solutions[1], 5): PDF_CONTENT,
+            'iny/' + self.name(self.solutions[1], 6): PDF_CONTENT,
+            self.name(self.solutions[0], 5): PDF_CONTENT,
+        }))
+        self.assertEqual(response.status_code, 200, response.content)
+        errors = response.json()['errors']
+        self.assertEqual(len(errors), 2)
+        self.assertIn('Duplicitné riešenie', errors[0]['reason'])
+        self.assert_only_first_saved()
+
+    def test_fake_pdf(self):
+        response = self.upload(make_zip({
+            self.name(self.solutions[0]): PDF_CONTENT,
+            self.name(self.solutions[1]): b'toto nie je pdf',
+        }))
+        self.assertEqual(response.status_code, 200, response.content)
+        errors = response.json()['errors']
+        self.assertEqual(len(errors), 1)
+        self.assertIn('obsah nie je PDF', errors[0]['reason'])
+        self.assert_only_first_saved()
+
+    def test_unknown_registration(self):
+        response = self.upload(make_zip({
+            f'5-JanNovak-{self.problem.pk}-999999.pdf': PDF_CONTENT,
+        }))
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('Registrácia používateľa s id 999999 neexistuje',
+                      response.json()['errors'][0]['reason'])
+
+    def test_not_a_zip(self):
+        response = self.upload(b'toto nie je zip', filename='opravene.zip')
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json()['detail'], 'Priložený súbor nie je zip')
+
+    def test_only_staff(self):
+        content = make_zip({self.name(self.solutions[0]): PDF_CONTENT})
+        self.assertEqual(self.upload(content, user='competitor').status_code, 403)
+        self.assert_nothing_saved()
 
 
 class TestProblem(APITestCase, PermissionTestMixin, QueryCountMixin):
