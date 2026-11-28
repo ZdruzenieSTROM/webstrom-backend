@@ -1,4 +1,8 @@
-FROM python:3.13 AS static-files-builder
+FROM python:3.15-trixie AS static-files-builder
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libmagic1t64 libpq5 \
+    && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
 

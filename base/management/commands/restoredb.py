@@ -4,6 +4,7 @@ from functools import partial
 
 from django.conf import settings
 from django.core.management import BaseCommand, call_command
+from django.db import connections
 
 APP_PYCACHE_DIRS = ['', 'migrations', os.path.join('management', 'commands')]
 
@@ -29,6 +30,8 @@ class Command(BaseCommand):
 
         database = settings.DATABASES['default'].get('NAME', '')
 
+        # Django 6.1 system checks may open SQLite before this command runs.
+        connections['default'].close()
         if os.path.exists(database):
             os.remove(database)
 

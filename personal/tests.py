@@ -107,7 +107,7 @@ class DistrictViewsTest(APITestCase):
             )
 
     def test_filter_districts(self):
-        response = self.client.get(self.URL_PREFIX + '/?county=1', {}, 'json')
+        response = self.client.get(self.URL_PREFIX, {'county': self.districts[0].county_id}, 'json')
 
         self.assertEqual(status.HTTP_200_OK, response.status_code)
         self.assertEqual(2, len(response.data))
@@ -118,7 +118,7 @@ class DistrictViewsTest(APITestCase):
                 response.data
             )
 
-        response = self.client.get(self.URL_PREFIX + '/?county=2', {}, 'json')
+        response = self.client.get(self.URL_PREFIX, {'county': self.districts[2].county_id}, 'json')
 
         self.assertEqual(status.HTTP_200_OK, response.status_code)
         self.assertEqual(1, len(response.data))
@@ -228,7 +228,7 @@ class SchoolViewsTest(APITestCase):
 
     def test_filter_schools(self):
         response = self.client.get(
-            self.URL_PREFIX + '/?district=1', {}, 'json')
+            self.URL_PREFIX, {'district': self.schools[0].district_id}, 'json')
 
         self.assertEqual(status.HTTP_200_OK, response.status_code)
         self.assertEqual(1, len(response.data))
@@ -238,7 +238,7 @@ class SchoolViewsTest(APITestCase):
         )
 
         response = self.client.get(
-            self.URL_PREFIX + '/?district=2', {}, 'json')
+            self.URL_PREFIX, {'district': self.schools[1].district_id}, 'json')
 
         self.assertEqual(status.HTTP_200_OK, response.status_code)
         self.assertEqual(2, len(response.data))
