@@ -714,7 +714,7 @@ class EventRegistration(models.Model):
         ]
 
     profile = models.ForeignKey(
-        Profile, verbose_name='profil', on_delete=models.CASCADE)
+        Profile, verbose_name='profil', on_delete=models.PROTECT)
     school = models.ForeignKey(
         School, verbose_name='škola', on_delete=models.SET_NULL, null=True)
     grade = models.ForeignKey(

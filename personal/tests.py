@@ -1,12 +1,15 @@
-from django.test import TestCase
+from django.contrib import admin
+from django.db.models import ProtectedError
+from django.test import RequestFactory, TestCase
 from rest_framework import status
 from rest_framework.test import APITestCase
 
-# from user.models import User
-from personal.models import County, District, School
+from competition.models import EventRegistration
+from personal.models import County, District, Profile, School
 from personal.serializers import (CountySerializer, DistrictSerializer,
                                   SchoolSerializer)
 from tests.test_utils import PermissionTestMixin, get_app_fixtures
+from user.models import User
 
 
 class TestProfile(TestCase):
@@ -319,3 +322,35 @@ class SchoolPermissionsTest(APITestCase, PermissionTestMixin):
             f'{self.URL_PREFIX}/{self.SCHOOL_CODE}/')
         self.assertEqual(response.status_code, 403)
         self.assertTrue(School.objects.filter(code=self.SCHOOL_CODE).exists())
+
+
+class ProfileDeletionTest(APITestCase, PermissionTestMixin):
+    '''Profil sa nedá zmazať cez API, iba superuserom v Django admine'''
+
+    fixtures = get_app_fixtures(['base', 'user', 'personal', 'competition'])
+
+    def setUp(self):
+        self.create_users()
+        self.profile = EventRegistration.objects.first().profile
+
+    def test_delete_not_allowed_through_api(self):
+        superuser = User.objects.get(pk=1)
+        for user in (User.objects.get(email='strom@strom.sk'), superuser):
+            with self.subTest(user=user.email):
+                self.client.force_authenticate(user=user)
+                response = self.client.delete(
+                    f'/api/personal/profiles/{self.profile.pk}/')
+                self.assertEqual(response.status_code, 405)
+        self.assertTrue(Profile.objects.filter(pk=self.profile.pk).exists())
+
+    def test_profile_with_registrations_is_protected(self):
+        with self.assertRaises(ProtectedError):
+            self.profile.delete()
+
+    def test_only_superuser_can_delete_in_admin(self):
+        model_admin = admin.site._registry[Profile]  # pylint: disable=protected-access
+        request = RequestFactory().get('/')
+        request.user = User.objects.get(email='strom@strom.sk')
+        self.assertFalse(model_admin.has_delete_permission(request))
+        request.user = User.objects.get(pk=1)
+        self.assertTrue(model_admin.has_delete_permission(request))
