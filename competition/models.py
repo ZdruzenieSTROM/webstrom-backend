@@ -495,11 +495,14 @@ class Problem(models.Model):
         # Záporné body (penalizácia) sa v histograme aj v priemere počítajú ako 0 bodov.
         # Histogram tak ostáva v rozsahu 0 až MAX_POINTS a riešenia so zápornými
         # bodmi sa pripočítajú do stĺpca 0.
+        # Počíta sa z .all(), aby sa využili prefetchnuté riešenia
+        scores = [solution.score for solution in self.solution_set.all()
+                  if solution.score is not None]
         for score in range(0, MAX_POINTS + 1):
             if score == 0:
-                count = self.solution_set.filter(score__lte=0).count()
+                count = sum(1 for s in scores if s <= 0)
             else:
-                count = self.solution_set.filter(score=score).count()
+                count = scores.count(score)
             total_solutions += count
             total_points += count*score
             stats['histogram'].append({'score': score, 'count': count})

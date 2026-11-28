@@ -107,8 +107,11 @@ class QueryCountMixin:
     def assert_query_count_constant(self, url, min_rows, user_types=(None, 'strom')):
         for user_type in user_types:
             with self.subTest(user=user_type):
+                # Nový objekt používateľa pre každý request ako v skutočnej prevádzke:
+                # force_authenticate inak drží ten istý a jeho profil by sa načítal len raz
                 self.get_client(user_type)
                 small_count, _ = self.count_queries(url + '?limit=1')
+                self.get_client(user_type)
                 large_count, data = self.count_queries(url + '?limit=1000')
                 self.assertGreaterEqual(len(data['results']), min_rows)
                 self.assertEqual(small_count, large_count)
@@ -139,6 +142,14 @@ class TestSeries(APITestCase, PermissionTestMixin, QueryCountMixin):
     def test_list_query_count_does_not_grow_with_rows(self):
         '''series list nemá N+1 dotazy'''
         self.assert_query_count_constant(self.URL_PREFIX + '/', min_rows=10)
+
+    def test_stats_returns_histogram_per_problem(self):
+        '''/0/stats vráti štatistiky pre každú úlohu série'''
+        self.get_client('strom')
+        response = self.client.get(self.URL_PREFIX + '/0/stats', {}, 'json')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(response.json()), 6)
+        self.assertIn('histogram', response.json()[0])
 
     def test_get_series_specific(self):
         '''/0 format ok'''
@@ -183,7 +194,7 @@ class TestSeries(APITestCase, PermissionTestMixin, QueryCountMixin):
                                })
 
 
-class TestSemester(APITestCase, PermissionTestMixin):
+class TestSemester(APITestCase, PermissionTestMixin, QueryCountMixin):
     '''competition/semester'''
 
     URL_PREFIX = '/api/competition/semester'
@@ -218,6 +229,10 @@ class TestSemester(APITestCase, PermissionTestMixin):
         self.assertEqual(response.status_code, 200)
         self.assertTrue(len(response.json()) > 0)
         results_row_assert_format(self, response.json()[0], 2)
+
+    def test_list_query_count_does_not_grow_with_rows(self):
+        '''semester list nemá N+1 dotazy'''
+        self.assert_query_count_constant(self.URL_PREFIX + '/', min_rows=5)
 
     def test_results_query_count_does_not_grow_with_rows(self):
         '''výsledkovky sa počítajú pevným počtom dotazov, nie dotazom na každú bunku'''
@@ -1225,3 +1240,29 @@ class TestCanModifyFilter(APITestCase, PermissionTestMixin):
                     model.objects.all(), user).values_list('pk', flat=True))
                 self.assertSetEqual(
                     actual, expected, f'{model.__name__} / {user.email}')
+
+
+class TestListQueryCounts(APITestCase, PermissionTestMixin, QueryCountMixin):
+    '''Zoznamy, ktoré serializujú vnorené objekty, nemajú N+1 dotazy'''
+
+    fixtures = get_app_fixtures([
+        'base',
+        'user',
+        'personal',
+        'competition'
+    ])
+
+    def setUp(self):
+        self.create_users()
+
+    def test_list_query_count_does_not_grow_with_rows(self):
+        endpoints = [
+            ('/api/competition/event-registration/', 50, (None, 'strom')),
+            ('/api/competition/competition/', 10, (None, 'strom')),
+            ('/api/competition/event/', 10, (None, 'strom')),
+            ('/api/competition/publication/', 2, (None, 'strom')),
+            ('/api/competition/problem-administration/', 50, ('strom',)),
+        ]
+        for url, min_rows, user_types in endpoints:
+            with self.subTest(url=url):
+                self.assert_query_count_constant(url, min_rows, user_types)

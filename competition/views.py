@@ -146,6 +146,16 @@ def optimize_problem_queryset(queryset, user):
     return queryset
 
 
+def optimize_event_queryset(queryset):
+    """
+    Pridá k querysetu akcií všetko, čo EventSerializer potrebuje. 'semester' je tu kvôli
+    str(event), ktorý inak pre každú akciu dotazom zisťuje, či je to semester.
+    """
+    return queryset.select_related(
+        'competition', 'semester', 'registration_link'
+    ).prefetch_related('publication_set', 'galleries')
+
+
 def parse_corrected_solution_file_name(file_name: str):
     score, problem_pk, registration_pk = parse_corrected_solution_name_parts(
         file_name)
@@ -282,6 +292,12 @@ class CompetitionViewSet(mixins.RetrieveModelMixin,
     search_fields = ['name']
     ordering_fields = ['name', 'start_year', 'competition_type']
     ordering = ['start_year']
+
+    def get_queryset(self):
+        return super().get_queryset().select_related('competition_type').prefetch_related(
+            'sites',
+            Prefetch('event_set', queryset=optimize_event_queryset(Event.objects.all())),
+        )
 
     @action(detail=False, url_path=r'slug/(?P<slug>\w+)')
     def slug(self, request: Request, slug: str = None) -> Response:
@@ -677,6 +693,20 @@ class ProblemAdministrationViewSet(ModelViewSetWithSerializerContext):
     serializer_class = ProblemWithSolutionsSerializer
     permission_classes = (IsAdminUser,)
 
+    def get_queryset(self):
+        return super().get_queryset().select_related('series', 'correction').prefetch_related(
+            'correction__corrected_by__profile',
+            'correction__best_solution__semester_registration__profile',
+            Prefetch('solution_set', queryset=Solution.objects.select_related(
+                'late_tag',
+                'semester_registration__profile',
+                'semester_registration__school',
+                'semester_registration__grade',
+                'semester_registration__event__competition',
+                'semester_registration__event__semester',
+            ).order_by('pk')),
+        )
+
     @action(methods=['post'], detail=True, url_path='upload-points')
     def upload_points(self, request, pk=None):
         problem = self.get_object()
@@ -786,7 +816,7 @@ class SeriesViewSet(ModelViewSetWithSerializerContext):
     @action(methods=['get'], detail=True)
     def stats(self, request, pk=None):
         """Vráti štatistiky (histogramy, počty riešiteľov) všetkých úloh v sérií"""
-        problems = self.get_object().problems
+        problems = self.get_object().problems.prefetch_related('solution_set')
         stats = []
         for problem in problems:
             stats.append(problem.get_stats())
@@ -988,7 +1018,8 @@ class SolutionViewSet(viewsets.ModelViewSet):
 
 class SemesterListViewSet(viewsets.ReadOnlyModelViewSet):
     """Zoznam zverejnených semestrov (iba základné informácie)"""
-    queryset = Semester.objects.filter(is_public=True)
+    queryset = Semester.objects.filter(
+        is_public=True).prefetch_related('series_set', 'late_tags')
     serializer_class = SemesterSerializer
     permission_classes = (CompetitionRestrictedPermission,)
     filter_backends = [DjangoFilterBackend,
@@ -1017,7 +1048,27 @@ class SemesterViewSet(ModelViewSetWithSerializerContext):
     http_method_names = ['get', 'head', 'put', 'patch', 'post']
 
     def get_queryset(self):
-        return Semester.filter_visible(super().get_queryset(), self.request.user)
+        queryset = Semester.filter_visible(
+            super().get_queryset(), self.request.user)
+        # Ostatné akcie (výsledky, školy, účastníci) SemesterWithProblemsSerializer
+        # nepoužívajú, prefetch by im len pridal dotazy
+        if self.action not in ('list', 'retrieve', 'current'):
+            return queryset
+        # Prefetchnuté série dostanú tento semester ako .semester, takže late_tags
+        # a permission_group stačí načítať tu, nie pre každú sériu
+        return queryset.select_related('competition').prefetch_related(
+            'late_tags',
+            'competition__permission_group',
+            'publication_set',
+            Prefetch(
+                'series_set',
+                queryset=Series.objects.prefetch_related(Prefetch(
+                    'problems',
+                    queryset=optimize_problem_queryset(
+                        Problem.objects.all(), self.request.user)
+                ))
+            ),
+        )
 
     def perform_create(self, serializer):
         """
@@ -1234,6 +1285,9 @@ class EventViewSet(ModelViewSetWithSerializerContext):
     ordering_fields = ['start', 'end', 'year']
     ordering = ['-start']
 
+    def get_queryset(self):
+        return optimize_event_queryset(super().get_queryset())
+
     def perform_create(self, serializer):
         """
         Vola sa pri vytvarani objektu,
@@ -1317,7 +1371,8 @@ class EventRegistrationViewSet(viewsets.ModelViewSet):
             fields = ['school',
                       'profile', 'grade', 'event']
 
-    queryset = EventRegistration.objects.all()
+    queryset = EventRegistration.objects.select_related(
+        'profile', 'school', 'grade', 'event__competition', 'event__semester')
     filter_backends = [DjangoFilterBackend,
                        UnaccentSearchFilter, filters.OrderingFilter,
                        CanUserModifyFilter]
@@ -1347,7 +1402,7 @@ class PublicationTypeViewSet(viewsets.ReadOnlyModelViewSet):
 
 class PublicationViewSet(viewsets.ModelViewSet):
     """Publikácie(výsledky, brožúrky, časopisy, ...)"""
-    queryset = Publication.objects.all()
+    queryset = Publication.objects.select_related('event__competition', 'event__semester')
     serializer_class = PublicationSerializer
     permission_classes = (CompetitionRestrictedPermission,)
     filter_backends = [DjangoFilterBackend,
