@@ -6,6 +6,7 @@ from rest_framework.filters import SearchFilter
 from rest_framework.permissions import IsAdminUser, IsAuthenticated
 from rest_framework.response import Response
 
+from base.permissions import IsAdminOrReadOnly
 from personal.models import County, District, Profile, School
 from personal.serializers import (CountySerializer, DistrictSerializer,
                                   ProfileSerializer, SchoolSerializer)
@@ -38,6 +39,7 @@ class SchoolViewSet(viewsets.ModelViewSet):
     filterset_fields = ['district', 'district__county']
     filter_backends = [DjangoFilterBackend, SearchFilter]
     search_fields = ['name', 'street', 'city']
+    permission_classes = (IsAdminOrReadOnly,)
 
     def destroy(self, request, *args, **kwargs):
         """Zmazanie školy"""

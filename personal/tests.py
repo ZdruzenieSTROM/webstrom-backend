@@ -6,6 +6,7 @@ from rest_framework.test import APITestCase
 from personal.models import County, District, School
 from personal.serializers import (CountySerializer, DistrictSerializer,
                                   SchoolSerializer)
+from tests.test_utils import PermissionTestMixin, get_app_fixtures
 
 
 class TestProfile(TestCase):
@@ -282,3 +283,39 @@ class SchoolViewsTest(APITestCase):
                 SchoolSerializer(instance=school).data,
                 response.data
             )
+
+
+class SchoolPermissionsTest(APITestCase, PermissionTestMixin):
+    '''personal/schools'''
+
+    URL_PREFIX = '/api/personal/schools'
+    SCHOOL_CODE = '030775396'
+
+    fixtures = get_app_fixtures(['base', 'personal', 'user'])
+
+    def setUp(self):
+        self.create_users()
+
+    def test_list_is_public(self):
+        '''the registration form lists schools logged out'''
+        self.check_permissions(self.URL_PREFIX + '/', 'GET',
+                               self.PUBLIC_OK_RESPONSES)
+
+    def test_update_only_staff(self):
+        '''non-staff cannot edit a school, staff can'''
+        url = f'{self.URL_PREFIX}/{self.SCHOOL_CODE}/'
+        self.check_permissions(url, 'PATCH', {'competitor': 403, None: 403},
+                               {'name': 'Zmenená'})
+        self.assertNotEqual(
+            School.objects.get(code=self.SCHOOL_CODE).name, 'Zmenená')
+        self.check_permissions(url, 'PATCH', {'strom': 200},
+                               {'name': 'Zmenená'})
+        self.assertEqual(
+            School.objects.get(code=self.SCHOOL_CODE).name, 'Zmenená')
+
+    def test_delete_denied_for_anonymous(self):
+        '''anonymous delete is rejected'''
+        response = self.get_client().delete(
+            f'{self.URL_PREFIX}/{self.SCHOOL_CODE}/')
+        self.assertEqual(response.status_code, 403)
+        self.assertTrue(School.objects.filter(code=self.SCHOOL_CODE).exists())

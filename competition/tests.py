@@ -13,7 +13,7 @@ from django.db.models import Count
 from django.test import SimpleTestCase, TestCase
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
-from rest_framework.test import APITestCase
+from rest_framework.test import APIClient, APITestCase
 
 from competition import models
 from competition.results import semester_results, series_results
@@ -409,6 +409,58 @@ class TestSolution(APITestCase, PermissionTestMixin):
                                self.ONLY_STAFF_OK_RESPONSES, {})
         vote = models.Solution.objects.get(pk=0).vote
         self.assertEqual(vote, 0)
+
+    def test_list_only_staff(self):
+        '''solution list is staff-only'''
+        self.check_permissions(self.URL_PREFIX + '/', 'GET',
+                               self.ONLY_STAFF_OK_RESPONSES)
+
+    def test_update_only_staff(self):
+        '''non-staff cannot change a score, staff can'''
+        self.check_permissions(self.URL_PREFIX + '/0/', 'PATCH',
+                               {'competitor': 403, None: 403}, {'score': 9})
+        self.assertEqual(models.Solution.objects.get(pk=0).score, 3)
+        self.check_permissions(self.URL_PREFIX + '/0/', 'PATCH',
+                               {'strom': 200}, {'score': 9})
+        self.assertEqual(models.Solution.objects.get(pk=0).score, 9)
+
+    def test_delete_denied_for_anonymous(self):
+        '''anonymous delete is rejected'''
+        response = self.get_client().delete(self.URL_PREFIX + '/0/')
+        self.assertEqual(response.status_code, 403)
+        self.assertTrue(models.Solution.objects.filter(pk=0).exists())
+
+    def test_participant_reads_own_solution_through_problem(self):
+        '''participant downloads own solution via problem, not solution list'''
+        storage_dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, storage_dir, ignore_errors=True)
+        storage = models.private_storage
+        original_location = storage._location  # pylint: disable=protected-access
+        storage._location = storage_dir  # pylint: disable=protected-access
+        storage.__dict__.pop('base_location', None)
+        storage.__dict__.pop('location', None)
+
+        def restore_storage():
+            storage._location = original_location  # pylint: disable=protected-access
+            storage.__dict__.pop('base_location', None)
+            storage.__dict__.pop('location', None)
+        self.addCleanup(restore_storage)
+
+        solution = models.Solution.objects.get(pk=0)
+        solution.solution.save('riesenie.pdf', SimpleUploadedFile(
+            'riesenie.pdf', b'%PDF-1.4'), save=True)
+        owner = get_user_model().objects.get(
+            profile=solution.semester_registration.profile)
+        owner.is_staff = False
+        owner.save()
+        client = APIClient()
+        client.force_authenticate(user=owner)
+
+        response = client.get(
+            f'/api/competition/problem/{solution.problem_id}/my-solution/')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(b''.join(response.streaming_content), b'%PDF-1.4')
+        self.assertEqual(client.get(self.URL_PREFIX + '/').status_code, 403)
 
 
 class TestCamp(APITestCase, PermissionTestMixin):
