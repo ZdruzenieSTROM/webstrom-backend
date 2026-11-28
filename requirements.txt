@@ -1,7 +1,7 @@
 asgiref==3.11.1
 astroid==4.0.4
 autopep8==2.3.2
-certifi==2026.2.25
+certifi==2026.10.18
 charset-normalizer==3.4.7
 dill==0.4.1
 dj-rest-auth==7.2.0
