@@ -3,6 +3,8 @@ import datetime
 from django.contrib.auth.models import AnonymousUser
 from django.core import exceptions
 from django.db import transaction
+from django.db.models import prefetch_related_objects
+from django.utils import timezone
 from django_typomatic import ts_interface
 from rest_framework import serializers
 from rest_framework.exceptions import ValidationError
@@ -171,14 +173,19 @@ class CompetitionSerializer(serializers.ModelSerializer):
             'sites'
         ]
 
+    # Filtruje sa v Pythone nad event_set.all(), aby sa využili akcie prefetchnuté vo viewsete
     def get_upcoming_or_current_event(self, obj):
-        try:
-            return EventSerializer(obj.event_set.upcoming_or_current()).data
-        except models.Event.DoesNotExist:
+        date = timezone.now()
+        upcoming = [event for event in obj.event_set.all() if event.end >= date]
+        if not upcoming:
             return None
+        return EventSerializer(min(upcoming, key=lambda event: event.end)).data
 
     def get_history_events(self, obj):
-        return EventSerializer(obj.event_set.history(), many=True).data
+        date = timezone.now()
+        history = sorted((event for event in obj.event_set.all() if event.end < date),
+                         key=lambda event: event.end, reverse=True)
+        return EventSerializer(history, many=True).data
 
 
 @ts_interface(context='competition')
@@ -276,6 +283,9 @@ class ProblemSerializer(serializers.ModelSerializer):
         competition = obj.series.semester.competition
         key = (competition.pk, user.pk)
         if key not in cache:
+            if user.pk is not None:
+                # can_user_modify číta user.groups pre každú súťaž; načítajú sa raz
+                prefetch_related_objects([user], 'groups')
             cache[key] = competition.can_user_modify(user)
         return cache[key]
 

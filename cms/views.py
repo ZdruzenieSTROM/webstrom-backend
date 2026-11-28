@@ -173,7 +173,7 @@ class FlatPageViewSet(viewsets.ModelViewSet):
 
 class GalleryViewSet(viewsets.ModelViewSet):
     serializer_class = GallerySerializer
-    queryset = Gallery.objects.all()
+    queryset = Gallery.objects.select_related('event__competition', 'event__semester')
     permission_classes = (IsAdminOrReadOnly,)
     filter_backends = [DjangoFilterBackend,
                        filters.SearchFilter, filters.OrderingFilter]
