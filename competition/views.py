@@ -130,7 +130,11 @@ def optimize_problem_queryset(queryset, user):
     Pridá k querysetu úloh všetko, čo ProblemSerializer potrebuje,
     aby sa pri zoznamoch nerobili dotazy pre každú úlohu.
     """
-    queryset = Problem.with_solution_counts(queryset).prefetch_related(
+    # Count v with_solution_counts robí GROUP BY a Django vtedy ignoruje
+    # Meta.ordering, preto poradie úloh treba určiť explicitne
+    queryset = Problem.with_solution_counts(queryset).order_by(
+        'series', 'order'
+    ).prefetch_related(
         Prefetch('comment_set', queryset=Comment.objects.all()),
     )
     if user.is_authenticated and hasattr(user, 'profile'):
