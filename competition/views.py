@@ -38,6 +38,7 @@ from competition.models import (SERIES_SUM_METHODS, Camp, Comment,
                                 Vote)
 from competition.permissions import (CommentPermission,
                                      CompetitionRestrictedPermission,
+                                     EventRegistrationPermission,
                                      ProblemPermission)
 from competition.results import (FreezingNotClosedResults,
                                  UserHasInvalidSchool, freeze_semester_results,
@@ -1384,7 +1385,7 @@ class EventRegistrationViewSet(viewsets.ModelViewSet):
     search_fields = ['profile__first_name', 'profile__last_name']
     ordering_fields = ['event__start']
     ordering = ['event__start']
-    permission_classes = (CompetitionRestrictedPermission,)
+    permission_classes = (EventRegistrationPermission,)
 
     def get_serializer_class(self):
         if self.action in ['list', 'retrieve']:
