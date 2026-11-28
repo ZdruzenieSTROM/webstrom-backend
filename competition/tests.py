@@ -139,6 +139,25 @@ class TestSeries(APITestCase, PermissionTestMixin, QueryCountMixin):
         self.assertEqual(response.status_code, 200)
         series_assert_format(self, response.json())
 
+    def test_problems_sorted_by_order(self):
+        '''úlohy v sérii sú zoradené podľa poradia, nie podľa id'''
+        series = models.Series.objects.get(pk=0)
+        problems = list(series.problems.order_by('pk'))
+        self.assertGreater(len(problems), 1)
+        for i, problem in enumerate(problems):
+            problem.order = len(problems) - i
+            problem.save()
+        self.get_client()
+        for url in (self.URL_PREFIX + '/0', self.URL_PREFIX + '/'):
+            with self.subTest(url=url):
+                response = self.client.get(url, {}, 'json')
+                self.assertEqual(response.status_code, 200)
+                data = response.json()
+                if isinstance(data, list):
+                    data = next(s for s in data if s['id'] == 0)
+                orders = [p['order'] for p in data['problems']]
+                self.assertEqual(orders, sorted(orders))
+
     def test_list_query_count_does_not_grow_with_rows(self):
         '''series list nemá N+1 dotazy'''
         self.assert_query_count_constant(self.URL_PREFIX + '/', min_rows=10)
