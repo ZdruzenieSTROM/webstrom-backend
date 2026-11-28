@@ -57,22 +57,23 @@ Pre načítanie dát zo starej stránky si najrpv potrebuješ stiahnuť starú d
 python manage.py load_db <cesta k databázi>
 ```
 
-# Test deployment networking
+# Deployment networking
 
-The test deployment uses the shared Docker bridge network `webstrom-test-network`.
+Each environment uses its own shared Docker bridge network: `webstrom-test-network`
+for test and `webstrom-prod-network` for production.
 The backend and frontend deployment workflows both ensure this network exists
 before replacing containers. The first deployment creates it; subsequent deployments
 reuse it. Neither workflow deletes it. Docker retains it across container replacements
-and host restarts. Production keeps host networking until explicitly configured otherwise.
+and host restarts. Each environment remains isolated from the other.
 
 The backend listens on `0.0.0.0:8000` inside its container and has the network alias
-`backend`. Only `127.0.0.1:8920` is published on the host, preserving the existing nginx
-upstream and access from the old host-networked frontend during migration.
+`backend`. Only `127.0.0.1:8920` (test) or `127.0.0.1:8930` (production) is published
+on the host, preserving the existing nginx upstream and access from the old host-networked frontend during migration.
 PostgreSQL continues to use the mounted `/var/run/postgresql` Unix socket directory.
 
 For the initial migration, deploy this backend branch before deploying the matching
-frontend branch. The new frontend connects to `http://backend:8000` on the shared
-network. Deploy frontend rollback to host networking before rolling the backend back.
+frontend branch for the same environment. The new frontend connects to
+`http://backend:8000` on the shared network. Deploy frontend rollback to host networking before rolling the backend back.
 Both deploy workflows remain manual; pushing a branch does not deploy it.
 
 This uses Docker's [user-defined bridge networking](https://docs.docker.com/engine/network/drivers/bridge/)
