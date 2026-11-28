@@ -8,6 +8,7 @@ from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework import filters, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import NotFound
+from rest_framework.permissions import IsAdminUser
 from rest_framework.request import Request
 from rest_framework.response import Response
 
@@ -75,6 +76,7 @@ class InfoBannerViewSet(viewsets.ModelViewSet):
     """Správy v čiernom info banneri"""
     serializer_class = InfoBannerSerializer
     queryset = InfoBanner.objects.visible()
+    permission_classes = (IsAdminOrReadOnly,)
     filterset_fields = ['event', 'page', 'series']
 
     def format_date(self, datetime_: datetime):
@@ -142,6 +144,7 @@ class MessageTemplateViewSet(viewsets.ModelViewSet):
     """Templaty správ pre info banner/posty"""
     serializer_class = MessageTemplateSerializer
     queryset = MessageTemplate.objects.all()
+    permission_classes = (IsAdminUser,)
 
 
 class FileUploadViewSet(viewsets.ModelViewSet):

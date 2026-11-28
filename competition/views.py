@@ -879,6 +879,10 @@ class SolutionViewSet(viewsets.ModelViewSet):
                      'semester_registration__profile__last_name']
     ordering_fields = ['problem', 'score', 'uploaded_at']
     ordering = ['uploaded_at']
+    # Participants reach their own solutions through ProblemViewSet
+    # (upload-solution, my-solution, corrected-solution); this listing
+    # exposes every participant's name and score.
+    permission_classes = (IsAdminUser,)
 
     @action(methods=['post'], detail=True, url_path='add-positive-vote',
             permission_classes=[IsAdminUser])
