@@ -103,3 +103,19 @@ Both deploy workflows remain manual; pushing a branch does not deploy it.
 This uses Docker's [user-defined bridge networking](https://docs.docker.com/engine/network/drivers/bridge/)
 and [localhost port publishing](https://docs.docker.com/engine/network/port-publishing/).
 Keeping nginx on the host avoids changing the shared server's proxy and TLS setup.
+
+# Deployment migrations
+
+Both manual deploy workflows run `python manage.py migrate --noinput` in a temporary
+container using the newly built backend image and the selected environment's database
+settings before replacing the running backend and static containers. If migration
+fails, the deploy action fails and the existing containers remain running. Database
+changes already applied by migrations are not automatically rolled back.
+The migration container joins the environment's shared Docker bridge without
+publishing ports or claiming the `backend` network alias. PostgreSQL is accessed
+through the mounted Unix socket. The shared bridge is created if needed before
+migrations run.
+The separate manual migration workflows have been removed.
+
+To test a deployment change, run **Deploy Test Environment** in GitHub Actions and
+select the change's branch in **Use workflow from** before running the workflow.

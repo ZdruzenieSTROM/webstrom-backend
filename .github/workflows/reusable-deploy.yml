@@ -117,14 +117,12 @@ jobs:
             # Login to registry
             echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
 
-            # Container names follow Docker Compose pattern: project_service
-            BACKEND_CONTAINER="${{ inputs.project_name }}_webstrom-backend"
-            STATIC_CONTAINER="${{ inputs.project_name }}_static-files"
+            # Pull the images before touching the running containers.
+            docker pull "$BACKEND_FULL_IMAGE"
+            docker pull "$STATIC_FULL_IMAGE"
 
-            # Shared by the independently deployed frontend and backend.
+            # Ensure the environment's shared bridge exists before running migrations.
             DOCKER_NETWORK="${{ inputs.docker_network }}"
-            set -- --network host
-            BACKEND_PORT="${{ inputs.backend_port }}"
             if [ -n "$DOCKER_NETWORK" ]; then
               # Re-inspect after a failed create in case the other workflow created it.
               if ! docker network inspect "$DOCKER_NETWORK" >/dev/null 2>&1; then
@@ -135,6 +133,30 @@ jobs:
                 echo "Expected a bridge network: $DOCKER_NETWORK" >&2
                 exit 1
               fi
+            fi
+
+            # Apply migrations from the new image before replacing running containers.
+            # set -e propagates a migration failure to the deploy action.
+            # No published ports or backend alias; use Docker's default bridge if unset.
+            set -- --network "${DOCKER_NETWORK:-bridge}"
+            if [ -n "$DJANGO_SECRET_KEY" ]; then
+              set -- "$@" -e DJANGO_SECRET_KEY="$DJANGO_SECRET_KEY"
+            fi
+            docker run --rm \
+              -v /var/run/postgresql:/var/run/postgresql:rw \
+              -v ${{ inputs.media_path }}/media:/app/media:rw \
+              -v ${{ inputs.media_path }}/protected_media:/app/protected_media:rw \
+              -e DJANGO_SETTINGS_MODULE=${{ inputs.django_settings_module }} \
+              "$@" \
+              "$BACKEND_FULL_IMAGE" python manage.py migrate --noinput
+
+            # Container names follow Docker Compose pattern: project_service
+            BACKEND_CONTAINER="${{ inputs.project_name }}_webstrom-backend"
+            STATIC_CONTAINER="${{ inputs.project_name }}_static-files"
+
+            set -- --network host
+            BACKEND_PORT="${{ inputs.backend_port }}"
+            if [ -n "$DOCKER_NETWORK" ]; then
               BACKEND_PORT=8000
               set -- --network "$DOCKER_NETWORK" --network-alias backend \
                 --publish "127.0.0.1:${{ inputs.backend_port }}:8000"
