@@ -22,10 +22,6 @@ PGHOST=127.0.0.1 PGPORT=5432 PGDATABASE=webstrom_ci PGUSER=postgres \
   pipenv run python manage.py test --settings=webstrom.settings_ci --noinput
 ```
 
-DRF's legacy list validation error format is retained for frontend compatibility.
-This setting needs revisiting before upgrading to DRF 3.20, where support for it
-is scheduled for removal.
-
 # Návod na spustenie
 
 Naklonuj si projekt z GitHubu:
