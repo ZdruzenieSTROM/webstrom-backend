@@ -337,14 +337,29 @@ class Series(models.Model):
 
         return remaining_time
 
+    def _prefetched_late_tags(self) -> Optional[list[LateTag]]:
+        """
+        Vráti late tagy semestra, ak boli načítané cez prefetch_related
+        (napr. 'semester__late_tags'), inak None.
+        """
+        semester = self.semester
+        if 'late_tags' in getattr(semester, '_prefetched_objects_cache', {}):
+            return list(semester.late_tags.all())
+        return None
+
     @property
     def can_submit(self) -> bool:
         """
         Vráti True, ak užívateľ ešte môže odovzdať úlohu.
         Pozerá sa na maximálne možné omeškanie v LateFlagoch.
         """
-        max_late_tag_value = self.semester.late_tags.aggregate(
-            models.Max('upper_bound'))['upper_bound__max']
+        late_tags = self._prefetched_late_tags()
+        if late_tags is not None:
+            max_late_tag_value = max(
+                (tag.upper_bound for tag in late_tags), default=None)
+        else:
+            max_late_tag_value = self.semester.late_tags.aggregate(
+                models.Max('upper_bound'))['upper_bound__max']
         if max_late_tag_value is None:
             max_late_tag_value = datetime.timedelta(0)
         return now() < self.deadline + max_late_tag_value
@@ -369,6 +384,13 @@ class Series(models.Model):
             return None
         if not self.can_submit:
             return None
+        late_tags = self._prefetched_late_tags()
+        if late_tags is not None:
+            delay = now()-self.deadline
+            return min(
+                (tag for tag in late_tags if tag.upper_bound >= delay),
+                key=lambda tag: tag.upper_bound,
+                default=None)
         return self.semester.late_tags.filter(upper_bound__gte=now()-self.deadline)\
             .order_by('upper_bound')\
             .first()
@@ -456,14 +478,34 @@ class Problem(models.Model):
 
     @property
     def num_solutions(self):
+        if hasattr(self, 'num_solutions_annotated'):
+            return self.num_solutions_annotated
         return self.solution_set.count()
 
     @property
     def num_corrected_solutions(self):
+        if hasattr(self, 'num_corrected_solutions_annotated'):
+            return self.num_corrected_solutions_annotated
         return self.solution_set.filter(
             Q(score__isnull=False) &
             Q(Q(corrected_solution__isnull=False) | Q(is_online=False))
         ).count()
+
+    @classmethod
+    def with_solution_counts(cls, queryset):
+        """
+        Anotuje queryset úloh počtami riešení, ktoré potom využijú
+        num_solutions a num_corrected_solutions bez ďalších dotazov.
+        """
+        return queryset.annotate(
+            num_solutions_annotated=models.Count('solution'),
+            num_corrected_solutions_annotated=models.Count(
+                'solution',
+                filter=Q(solution__score__isnull=False) &
+                Q(Q(solution__corrected_solution__isnull=False) |
+                  Q(solution__is_online=False))
+            ),
+        )
 
     def can_user_modify(self, user):
         return self.series.can_user_modify(user)
@@ -473,17 +515,28 @@ class Problem(models.Model):
         series = Series.objects.get(pk=data['series'])
         return series.can_user_modify(user)
 
-    def get_comments(self, user: User):
+    def get_comments(self, user: User, can_modify: Optional[bool] = None):
+        """
+        Vráti komentáre, ktoré môže user vidieť. Ak volajúci už pozná
+        výsledok can_user_modify(user), môže ho poslať cez can_modify.
+        Využíva prefetchnutý comment_set, ak je k dispozícii.
+        """
+        def user_can_modify():
+            nonlocal can_modify
+            if can_modify is None:
+                can_modify = self.can_user_modify(user)
+            return can_modify
+
         def filter_by_permissions(obj: 'Comment'):
-            if not user.is_anonymous and obj.can_user_modify(user):
+            if not user.is_anonymous and user_can_modify():
                 return True
             if obj.state == CommentPublishState.PUBLISHED:
                 return True
-            if obj.posted_by == user:
+            if obj.posted_by_id is not None and obj.posted_by_id == user.pk:
                 return True
             return False
 
-        return filter(filter_by_permissions, Comment.objects.filter(problem=self))
+        return filter(filter_by_permissions, self.comment_set.all())
 
     def add_comment(self, text: str, user: User, also_publish: bool):
         Comment.objects.create(

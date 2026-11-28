@@ -12,6 +12,21 @@ from competition import models
 from personal.serializers import ProfileShortSerializer, SchoolShortSerializer
 
 
+def get_cached_registration(context, profile, event_id):
+    """
+    Vráti registráciu profilu na event. Všetky registrácie profilu sa načítajú
+    jedným dotazom a uložia do kontextu serializéra (zdieľaný aj vnorenými
+    serializérmi), aby sa pri zoznamoch nerobil dotaz pre každý objekt.
+    """
+    cache = context.setdefault('_registrations_by_event', {})
+    if profile.pk not in cache:
+        cache[profile.pk] = {
+            registration.event_id: registration
+            for registration in models.EventRegistration.objects.filter(profile=profile)
+        }
+    return cache[profile.pk].get(event_id)
+
+
 class ModelWithParticipationSerializer(serializers.ModelSerializer):
     can_participate = serializers.SerializerMethodField('get_can_participate')
     is_registered = serializers.SerializerMethodField('get_is_registered')
@@ -26,8 +41,9 @@ class ModelWithParticipationSerializer(serializers.ModelSerializer):
 
     def get_is_registered(self, obj):
         if 'request' in self.context and hasattr(self.context['request'].user, 'profile'):
-            return models.EventRegistration.get_registration_by_profile_and_event(
-                self.context['request'].user.profile, self.get_event(obj)
+            return get_cached_registration(
+                self.context, self.context['request'].user.profile, self.get_event(
+                    obj).pk
             ) is not None
         return None
 
@@ -251,7 +267,16 @@ class ProblemSerializer(serializers.ModelSerializer):
     def get_num_comments(self, obj):
         """Get number of comments related to problem"""
         user = self.context['request'].user if 'request' in self.context else AnonymousUser
-        return len(list(obj.get_comments(user)))
+        return len(list(obj.get_comments(user, self._can_user_modify(obj, user))))
+
+    def _can_user_modify(self, obj: models.Problem, user):
+        """can_user_modify závisí len od súťaže, preto sa cachuje per súťaž"""
+        cache = self.context.setdefault('_can_modify_by_competition', {})
+        competition = obj.series.semester.competition
+        key = (competition.pk, user.pk)
+        if key not in cache:
+            cache[key] = competition.can_user_modify(user)
+        return cache[key]
 
     def get_num_solutions(self, obj: models.Problem):
         return obj.num_solutions
@@ -267,8 +292,18 @@ class ProblemSerializer(serializers.ModelSerializer):
             ):
                 return None
 
-            semester_registration = models.EventRegistration.get_registration_by_profile_and_event(
-                self.context['request'].user.profile, obj.series.semester)
+            semester_registration = get_cached_registration(
+                self.context, self.context['request'].user.profile, obj.series.semester_id)
+
+            if hasattr(obj, 'user_solutions'):
+                # Riešenia aktuálneho používateľa prefetchnuté vo viewsete
+                # (zoradené od najnovšieho)
+                solution = next(
+                    (solution for solution in obj.user_solutions
+                     if semester_registration is not None
+                     and solution.semester_registration_id == semester_registration.pk),
+                    None)
+                return SolutionSerializer(solution).data if solution else None
 
             try:
                 solution = obj.solution_set.filter(
