@@ -1210,13 +1210,14 @@ class SemesterViewSet(ModelViewSetWithSerializerContext):
         serializer = ProfileExportSerializer(profiles, many=True)
         return serializer
 
-    @action(methods=['get'], detail=True)
+    @action(methods=['get'], detail=True, permission_classes=[IsAdminUser])
     def participants(self, request, pk=None):
         """Vráti všetkých užívateľov zapojených do semestra"""
         serializer = self.__get_participants()
         return Response(serializer.data)
 
-    @action(methods=['get'], detail=True, url_path='participants-export')
+    @action(methods=['get'], detail=True, url_path='participants-export',
+            permission_classes=[IsAdminUser])
     def participants_export(self, request, pk=None):
         """Vráti všetkých užívateľov zapojených do semestra"""
         semester = self.get_object()

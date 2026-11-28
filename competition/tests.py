@@ -1261,6 +1261,31 @@ class TestCanModifyFilter(APITestCase, PermissionTestMixin):
                     actual, expected, f'{model.__name__} / {user.email}')
 
 
+class TestSemesterParticipantsPermissions(APITestCase, PermissionTestMixin):
+    '''Zoznamy účastníkov obsahujú emaily, čítať ich môže iba staff'''
+
+    fixtures = get_app_fixtures([
+        'base',
+        'user',
+        'personal',
+        'competition'
+    ])
+
+    def setUp(self):
+        self.create_users()
+
+    def test_read_only_for_staff(self):
+        semester_id = models.Solution.objects.get(pk=0).semester_registration.event_id
+        for action_name in ('participants', 'participants-export'):
+            url = f'/api/competition/semester/{semester_id}/{action_name}/'
+            for method in ('get', 'head'):
+                expected = {None: 403, 'competitor': 403, 'strom': 200, 'kricky': 200}
+                for user_type, status in expected.items():
+                    with self.subTest(url=url, method=method, user=user_type):
+                        response = getattr(self.get_client(user_type), method)(url)
+                        self.assertEqual(response.status_code, status)
+
+
 class TestEventRegistrationPermissions(APITestCase, PermissionTestMixin):
     '''Registrácie obsahujú osobné údaje, čítať ich môže iba staff'''
 
