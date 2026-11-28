@@ -271,7 +271,7 @@ class ModelViewSetWithSerializerContext(viewsets.ModelViewSet):
         return context
 
 
-class CheckNewParentMixin:
+class CheckNewParentMixin:  # pylint: disable=too-few-public-methods
     """
     Permission trieda pri úprave overí iba súčasnú súťaž objektu. Tento mixin
     overí aj nového rodiča, aby sa objekt nedal presunúť do cudzej súťaže.
