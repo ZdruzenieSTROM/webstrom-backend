@@ -7,7 +7,7 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
 
     dependencies = [
-        ('competition', '0007_competition_default_sum_method_and_more'),
+        ('competition', '0008_solution_score_allow_negative'),
     ]
 
     operations = [

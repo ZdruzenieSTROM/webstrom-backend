@@ -7,6 +7,7 @@ jobs:
     uses: ./.github/workflows/reusable-deploy.yml
     with:
       project_name: webstrom-prod
+      docker_network: 'webstrom-prod-network'
       backend_port: '8930'
       static_port: '8931'
       django_settings_module: 'webstrom.settings_prod'
