@@ -85,11 +85,9 @@ class CanUserModifyFilter(BaseFilterBackend):
     ktorá je queryset verziou `can_user_modify` (kaskáda na rodiča až po súťaž).
     """
     query_param = 'can_modify'
-    TRUE_VALUES = {'true', '1', 'yes', 'on'}
 
     def filter_queryset(self, request, queryset, view):
-        value = request.query_params.get(self.query_param)
-        if value is None or value.lower() not in self.TRUE_VALUES:
+        if request.query_params.get(self.query_param) != 'true':
             return queryset
 
         filter_modifiable = getattr(queryset.model, 'filter_modifiable', None)
