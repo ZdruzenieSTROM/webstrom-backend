@@ -1,6 +1,6 @@
 from rest_framework.test import APITestCase
 
-from cms.models import InfoBanner, MessageTemplate
+from cms.models import FileUpload, InfoBanner, MessageTemplate
 from tests.test_utils import PermissionTestMixin, get_app_fixtures
 
 
@@ -139,3 +139,25 @@ class TestMessageTemplatePermissions(APITestCase, PermissionTestMixin):
         self.check_permissions(url, 'PATCH', {'strom': 200},
                                {'message': 'Zmenená'})
         self.assertEqual(MessageTemplate.objects.get(pk=0).message, 'Zmenená')
+
+
+class TestFileUploadPermissions(APITestCase, PermissionTestMixin):
+    '''cms/uploads'''
+
+    URL_PREFIX = '/api/cms/uploads'
+
+    fixtures = get_app_fixtures(['base', 'personal', 'user'])
+
+    def setUp(self):
+        self.create_users()
+        self.upload = FileUpload.objects.create(file='uploads/test.pdf')
+
+    def test_list_only_staff(self):
+        '''the list would reveal files not linked from any page'''
+        self.check_permissions(self.URL_PREFIX + '/', 'GET',
+                               self.ONLY_STAFF_OK_RESPONSES)
+
+    def test_detail_only_staff(self):
+        '''ids are sequential, so detail must be closed too'''
+        self.check_permissions(f'{self.URL_PREFIX}/{self.upload.pk}/', 'GET',
+                               self.ONLY_STAFF_OK_RESPONSES)
