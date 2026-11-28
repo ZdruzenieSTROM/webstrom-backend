@@ -270,6 +270,18 @@ class Semester(Event):
         null=True,
         blank=True,
         default=None)
+    is_public = models.BooleanField(
+        verbose_name='zverejnený',
+        default=True,
+        help_text='Skrytý semester sa nezobrazuje v zadaniach ani riešiteľom, ani vedúcim')
+
+    @classmethod
+    def filter_visible(cls, queryset, user: User):
+        """Zverejnené semestre a skryté semestre, ktoré vie user editovať"""
+        return queryset.filter(
+            Q(is_public=True)
+            | Q(pk__in=cls.filter_modifiable(cls.objects.all(), user).values('pk'))
+        )
 
     def clean(self) -> None:
         if self.season_code == 2:

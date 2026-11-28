@@ -100,12 +100,14 @@ class SemesterAdmin(admin.ModelAdmin):
         'season_code',
         'start',
         'end',
+        'is_public',
     )
 
     list_filter = (
         'competition',
         'school_year',
         'season_code',
+        'is_public',
     )
 
     search_fields = (

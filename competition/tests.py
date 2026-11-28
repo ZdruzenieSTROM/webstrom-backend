@@ -269,6 +269,87 @@ class TestSemester(APITestCase, PermissionTestMixin, QueryCountMixin):
                                'GET', self.ONLY_STAFF_OK_RESPONSES, {})
 
 
+class TestHiddenSemester(APITestCase, PermissionTestMixin):
+    '''Skrytý (nezverejnený) semester'''
+
+    fixtures = get_app_fixtures([
+        'base',
+        'user',
+        'personal',
+        'competition'
+    ])
+
+    def setUp(self):
+        self.create_users()
+        self.semester = models.Semester.objects.filter(competition=0).current()
+        self.semester.is_public = False
+        self.semester.save()
+        self.series = self.semester.series_set.first()
+        self.problem = models.Problem.objects.filter(
+            series__semester=self.semester).first()
+
+    @staticmethod
+    def ids(response):
+        data = response.json()
+        results = data['results'] if isinstance(data, dict) else data
+        return {item['id'] for item in results}
+
+    def test_not_in_semester_list(self):
+        '''skrytý semester nie je v zozname semestrov v zadaniach pre nikoho'''
+        for user_type in [None, 'competitor', 'kricky', 'strom']:
+            with self.subTest(user=user_type):
+                response = self.get_client(user_type).get(
+                    '/api/competition/semester-list/', {'competition': 0, 'limit': 1000})
+                self.assertEqual(response.status_code, 200)
+                self.assertNotIn(self.semester.pk, self.ids(response))
+
+    def test_not_current(self):
+        '''skrytý semester sa neukáže ako aktuálny ani vedúcim'''
+        for user_type in [None, 'competitor', 'strom']:
+            with self.subTest(user=user_type):
+                client = self.get_client(user_type)
+                response = client.get('/api/competition/semester/current/0/')
+                self.assertEqual(response.status_code, 200)
+                self.assertNotEqual(response.json().get('id'), self.semester.pk)
+                response = client.get('/api/competition/series/current/0/')
+                if response.status_code == 200:
+                    self.assertNotEqual(
+                        response.json().get('semester'), self.semester.pk)
+
+    def test_detail_only_for_editors(self):
+        '''semester, séria a úloha skrytého semestra sú dostupné iba pre editorov'''
+        urls = [
+            f'/api/competition/semester/{self.semester.pk}/',
+            f'/api/competition/series/{self.series.pk}/',
+            f'/api/competition/problem/{self.problem.pk}/',
+        ]
+        expected = {None: 404, 'competitor': 404, 'kricky': 404, 'strom': 200}
+        for url in urls:
+            for user_type, status_code in expected.items():
+                with self.subTest(url=url, user=user_type):
+                    response = self.get_client(user_type).get(url)
+                    self.assertEqual(response.status_code, status_code)
+
+    def test_lists_hide_from_non_editors(self):
+        '''zoznamy sérií a úloh neobsahujú skrytý semester pre ne-editorov'''
+        for user_type, visible in [(None, False), ('competitor', False),
+                                   ('kricky', False), ('strom', True)]:
+            with self.subTest(user=user_type):
+                client = self.get_client(user_type)
+                series_ids = self.ids(client.get(
+                    '/api/competition/series/', {'limit': 1000}))
+                problem_ids = self.ids(client.get(
+                    '/api/competition/problem/', {'limit': 1000}))
+                self.assertEqual(self.series.pk in series_ids, visible)
+                self.assertEqual(self.problem.pk in problem_ids, visible)
+
+    def test_cannot_upload_solution(self):
+        '''do úlohy skrytého semestra sa nedá odovzdať riešenie'''
+        response = self.get_client('competitor').post(
+            f'/api/competition/problem/{self.problem.pk}/upload-solution/', {})
+        self.assertEqual(response.status_code, 404)
+
+
 class TestAPISemester(APITestCase, PermissionTestMixin):
     '''competition/semester - Create all'''
 
