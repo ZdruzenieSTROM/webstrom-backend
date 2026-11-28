@@ -1,3 +1,27 @@
+# Runtime and dependency updates
+
+Use Python 3.15 (see `.python-version` and `Pipfile`). Both Docker builds and CI
+use the same Python series. PostgreSQL 16.15 is supported and exercised in CI,
+alongside SQLite for local development. Install the native `libmagic` and `libpq`
+libraries when running outside Docker (for example `brew install libmagic libpq`
+on macOS, or `apt-get install libmagic1t64 libpq5` on Debian/Ubuntu).
+
+`Pipfile.lock` is the dependency source of truth. To refresh it and the pip export:
+
+```shell
+pipenv lock
+pipenv sync --dev
+pipenv requirements --dev > requirements.txt
+```
+
+To run the suite against a disposable PostgreSQL database, use a role allowed to
+create test databases and set the connection variables (never a production database):
+
+```shell
+PGHOST=127.0.0.1 PGPORT=5432 PGDATABASE=webstrom_ci PGUSER=postgres \
+  pipenv run python manage.py test --settings=webstrom.settings_ci --noinput
+```
+
 # Návod na spustenie
 
 Naklonuj si projekt z GitHubu:
