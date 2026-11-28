@@ -1,4 +1,5 @@
 # pylint: disable=too-many-lines
+import os
 import shutil
 import tempfile
 import zipfile
@@ -21,7 +22,9 @@ from competition.utils import sum_methods
 from competition.utils.validations import validate_points
 from competition.views import (parse_corrected_solution_file_name,
                                parse_corrected_solution_name_parts)
+from personal.models import Profile
 from tests.test_utils import PermissionTestMixin, get_app_fixtures
+from webstrom.settings import BASE_DIR
 
 series_expected_keys = [
     'id',
@@ -741,6 +744,86 @@ class TestCamp(APITestCase, PermissionTestMixin):
     def test_detach_event_forbidden_for_staff(self):
         self.check_permissions(f'{self.URL_PREFIX}/{self.camp.pk}/', 'PATCH',
                                self.ALL_FORBIDDEN, {'event': None})
+
+
+class TestMoveBetweenCompetitions(APITestCase, PermissionTestMixin):
+    '''Úpravou sa objekt nedá presunúť do cudzej súťaže'''
+
+    fixtures = PermissionTestMixin.get_basic_fixtures() + [
+        os.path.join(BASE_DIR, 'competition', 'fixtures', 'grades.json')
+    ]
+
+    def setUp(self):
+        self.create_users()
+        # Súťaže 0 a 3 spravuje 'strom', súťaž 1 iba 'kricky'
+        dates = {
+            'school_year': '2019/2020',
+            'start': '2019-09-01T20:00:00+02:00',
+            'end': '2020-06-01T20:00:00+02:00',
+        }
+        semester, other_semester, foreign_semester = [
+            models.Semester.objects.create(
+                competition_id=competition, year=year, season_code=0, **dates)
+            for competition, year in ((0, 1), (0, 2), (1, 1))
+        ]
+        series, other_series, foreign_series = [
+            models.Series.objects.create(
+                semester=parent, order=1, deadline=dates['end'])
+            for parent in (semester, other_semester, foreign_semester)
+        ]
+        event = models.Event.objects.create(competition_id=0, year=3, **dates)
+        problem = models.Problem.objects.create(
+            series=series, order=1, text='Úloha')
+        publication = models.Publication.objects.create(
+            event=event, name='Zadania')
+        registration = models.EventRegistration.objects.create(
+            event=event,
+            profile=Profile.objects.first(),
+            grade=models.Grade.objects.first())
+        # EventSerializer vyžaduje school_year aj pri PATCH
+        year = {'school_year': dates['school_year']}
+
+        # (url, objekt, pole, vlastný cieľ, cudzí cieľ, ostatné dáta)
+        self.cases = [
+            ('event', event, 'competition', 3, 1, year),
+            ('semester', semester, 'competition', 0, 1, {}),
+            ('series', series, 'semester',
+             other_semester.pk, foreign_semester.pk, {}),
+            ('problem', problem, 'series',
+             other_series.pk, foreign_series.pk, {}),
+            ('publication', publication, 'event',
+             semester.pk, foreign_semester.pk, {}),
+            ('event-registration', registration, 'event',
+             semester.pk, foreign_semester.pk, {}),
+        ]
+        self.publication = publication
+
+    def patch(self, url, obj, body):
+        return self.get_client('strom').patch(
+            f'/api/competition/{url}/{obj.pk}/', body, format='json')
+
+    def test_move_to_foreign_competition_is_forbidden(self):
+        for url, obj, field, _, foreign, extra in self.cases:
+            with self.subTest(url=url):
+                original = getattr(obj, f'{field}_id')
+                response = self.patch(url, obj, {field: foreign, **extra})
+                self.assertEqual(response.status_code, 403)
+                obj.refresh_from_db()
+                self.assertEqual(getattr(obj, f'{field}_id'), original)
+
+    def test_move_within_own_competitions_is_allowed(self):
+        for url, obj, field, own, _, extra in self.cases:
+            with self.subTest(url=url):
+                response = self.patch(url, obj, {field: own, **extra})
+                self.assertEqual(response.status_code, 200)
+                obj.refresh_from_db()
+                self.assertEqual(getattr(obj, f'{field}_id'), own)
+
+    def test_organiser_cannot_detach_publication(self):
+        response = self.patch('publication', self.publication, {'event': None})
+        self.assertEqual(response.status_code, 403)
+        self.publication.refresh_from_db()
+        self.assertIsNotNone(self.publication.event_id)
 
 
 class TestAdminSearch(TestCase):
