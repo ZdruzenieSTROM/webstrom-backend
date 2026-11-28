@@ -2,6 +2,7 @@ import datetime
 
 from django.contrib.auth.models import AnonymousUser
 from django.core import exceptions
+from django.db import transaction
 from django_typomatic import ts_interface
 from rest_framework import serializers
 from rest_framework.exceptions import ValidationError
@@ -556,6 +557,17 @@ class CampSerializer(serializers.ModelSerializer):
     def get_verbose_name(self, obj):
         return str(obj)
 
+    def validate_links(self, value):
+        """
+        Odkazy sa vždy nahrádzajú celým zoznamom, preto sa validujú ako úplné
+        objekty aj pri PATCH (inak by DRF povolil chýbajúce povinné polia).
+        """
+        serializer = CampLinkSerializer(
+            data=self.initial_data.get('links'), many=True)
+        if not serializer.is_valid():
+            raise ValidationError(serializer.errors)
+        return serializer.validated_data
+
     def validate(self, attrs):
         camp = models.Camp(**{
             field: attrs.get(field, getattr(self.instance, field, None))
@@ -581,12 +593,14 @@ class CampSerializer(serializers.ModelSerializer):
             for index, link in enumerate(links_data)
         ])
 
+    @transaction.atomic
     def create(self, validated_data):
         links_data = validated_data.pop('links', [])
         camp = super().create(validated_data)
         self._save_links(camp, links_data)
         return camp
 
+    @transaction.atomic
     def update(self, instance, validated_data):
         links_data = validated_data.pop('links', None)
         camp = super().update(instance, validated_data)

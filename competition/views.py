@@ -1234,8 +1234,9 @@ class CampViewSet(viewsets.ModelViewSet):
     filterset_class = CampFilterSet
     search_fields = ['additional_name', 'location',
                      'leaders', 'story', 'description']
+    # Bez view-level `ordering`, aby sa použilo Camp.Meta.ordering
+    # (NULLS LAST pre neznámy začiatok a tiebreaker podľa pk)
     ordering_fields = ['start', 'end']
-    ordering = ['-start']
 
     def perform_create(self, serializer):
         """

@@ -407,6 +407,15 @@ class TestCamp(APITestCase, PermissionTestMixin):
             event=self.event, date_text='niekedy v 80. rokoch')
         self.assertEqual(list(models.Camp.objects.all()), [self.camp, old])
 
+    def test_list_default_ordering(self):
+        old = models.Camp.objects.create(
+            event=self.event, date_text='niekedy v 80. rokoch')
+        same_start = models.Camp.objects.create(
+            event=self.event, start=self.camp.start)
+        response = self.get_client().get(self.URL_PREFIX + '/')
+        self.assertEqual([c['id'] for c in response.json()],
+                         [same_start.pk, self.camp.pk, old.pk])
+
     def test_list_format(self):
         response = self.get_client().get(self.URL_PREFIX + '/')
         self.assertEqual(response.status_code, 200)
@@ -476,6 +485,19 @@ class TestCamp(APITestCase, PermissionTestMixin):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(
             list(self.camp.links.values_list('title', flat=True)), ['Video'])
+
+    def test_incomplete_links_preserve_existing(self):
+        client = self.get_client('strom')
+        response = client.patch(
+            f'{self.URL_PREFIX}/{self.camp.pk}/',
+            {'story': 'Nový dej', 'links': [{'title': 'Premenované'}]},
+            'json')
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('links', response.json())
+        self.camp.refresh_from_db()
+        self.assertEqual(self.camp.story, '')
+        self.assertEqual(
+            list(self.camp.links.values_list('title', flat=True)), ['Fotky'])
 
     def test_end_before_start(self):
         client = self.get_client('strom')
