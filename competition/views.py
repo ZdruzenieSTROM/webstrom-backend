@@ -661,9 +661,13 @@ class SeriesViewSet(ModelViewSetWithSerializerContext):
     @action(methods=['get'], detail=False, url_path=r'current/(?P<competition_id>\d+)')
     def current(self, request, competition_id=None):
         """Vráti aktuálnu sériu"""
-        current_semester_series = Semester.objects.filter(
+        semester = Semester.objects.filter(
             competition=competition_id
-        ).current().series_set
+        ).current()
+        if semester is None:
+            raise Http404('Súťaž nemá aktuálny semester')
+        # get_queryset kvôli prefetchom (inak N+1 dotazy pre úlohy)
+        current_semester_series = self.get_queryset().filter(semester=semester)
         current_series = current_semester_series.order_by('deadline')
         current_series = next(
             filter(lambda s: s.can_submit, current_series), None)

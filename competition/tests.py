@@ -1,5 +1,7 @@
 from datetime import datetime, timezone
 
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
 from rest_framework.test import APITestCase
 
 from competition import models
@@ -77,7 +79,26 @@ def semester_assert_format(self, semester):
     series_assert_format(self, semester['series_set'][0])
 
 
-class TestSeries(APITestCase, PermissionTestMixin):
+class QueryCountMixin:
+    '''Overuje, že počet SQL dotazov nerastie s počtom vrátených riadkov (N+1)'''
+
+    def count_queries(self, url):
+        with CaptureQueriesContext(connection) as queries:
+            response = self.client.get(url)
+        self.assertEqual(response.status_code, 200)
+        return len(queries), response.json()
+
+    def assert_query_count_constant(self, url, min_rows, user_types=(None, 'strom')):
+        for user_type in user_types:
+            with self.subTest(user=user_type):
+                self.get_client(user_type)
+                small_count, _ = self.count_queries(url + '?limit=1')
+                large_count, data = self.count_queries(url + '?limit=1000')
+                self.assertGreaterEqual(len(data['results']), min_rows)
+                self.assertEqual(small_count, large_count)
+
+
+class TestSeries(APITestCase, PermissionTestMixin, QueryCountMixin):
     '''competition/series'''
 
     URL_PREFIX = '/api/competition/series'
@@ -98,6 +119,10 @@ class TestSeries(APITestCase, PermissionTestMixin):
         response = self.client.get(self.URL_PREFIX + '/current/0', {}, 'json')
         self.assertEqual(response.status_code, 200)
         series_assert_format(self, response.json())
+
+    def test_list_query_count_does_not_grow_with_rows(self):
+        '''series list nemá N+1 dotazy'''
+        self.assert_query_count_constant(self.URL_PREFIX + '/', min_rows=10)
 
     def test_get_series_specific(self):
         '''/0 format ok'''
@@ -359,3 +384,23 @@ class TestSolution(APITestCase, PermissionTestMixin):
                                self.ONLY_STAFF_OK_RESPONSES, {})
         vote = models.Solution.objects.get(pk=0).vote
         self.assertEqual(vote, 0)
+
+
+class TestProblem(APITestCase, PermissionTestMixin, QueryCountMixin):
+    '''competition/problem'''
+
+    URL_PREFIX = '/api/competition/problem'
+
+    fixtures = get_app_fixtures([
+        'base',
+        'user',
+        'personal',
+        'competition'
+    ])
+
+    def setUp(self):
+        self.create_users()
+
+    def test_list_query_count_does_not_grow_with_rows(self):
+        '''problem list nemá N+1 dotazy'''
+        self.assert_query_count_constant(self.URL_PREFIX + '/', min_rows=50)
