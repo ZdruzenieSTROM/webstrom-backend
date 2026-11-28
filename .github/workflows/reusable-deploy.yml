@@ -117,6 +117,25 @@ jobs:
             # Login to registry
             echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
 
+            # Pull the images before touching the running containers.
+            docker pull "$BACKEND_FULL_IMAGE"
+            docker pull "$STATIC_FULL_IMAGE"
+
+            # Apply migrations from the new image before replacing running containers.
+            # set -e propagates a migration failure to the deploy action.
+            set --
+            if [ -n "$DJANGO_SECRET_KEY" ]; then
+              set -- -e DJANGO_SECRET_KEY="$DJANGO_SECRET_KEY"
+            fi
+            docker run --rm \
+              --network host \
+              -v /var/run/postgresql:/var/run/postgresql:rw \
+              -v ${{ inputs.media_path }}/media:/app/media:rw \
+              -v ${{ inputs.media_path }}/protected_media:/app/protected_media:rw \
+              -e DJANGO_SETTINGS_MODULE=${{ inputs.django_settings_module }} \
+              "$@" \
+              "$BACKEND_FULL_IMAGE" python manage.py migrate --noinput
+
             # Container names follow Docker Compose pattern: project_service
             BACKEND_CONTAINER="${{ inputs.project_name }}_webstrom-backend"
             STATIC_CONTAINER="${{ inputs.project_name }}_static-files"
