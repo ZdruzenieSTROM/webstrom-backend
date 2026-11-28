@@ -405,7 +405,10 @@ class ProblemViewSet(ModelViewSetWithSerializerContext):
     ordering = ['series__deadline', 'order']
 
     def get_queryset(self):
-        queryset = super().get_queryset().select_related(
+        queryset = super().get_queryset().filter(
+            series__semester__in=Semester.filter_visible(
+                Semester.objects.all(), self.request.user)
+        ).select_related(
             'series__semester__competition'
         ).prefetch_related('series__semester__competition__permission_group')
         return optimize_problem_queryset(queryset, self.request.user)
@@ -719,7 +722,10 @@ class SeriesViewSet(ModelViewSetWithSerializerContext):
     ordering = ['-deadline']
 
     def get_queryset(self):
-        return super().get_queryset().select_related(
+        return super().get_queryset().filter(
+            semester__in=Semester.filter_visible(
+                Semester.objects.all(), self.request.user)
+        ).select_related(
             'semester__competition'
         ).prefetch_related(
             'semester__late_tags',
@@ -790,7 +796,7 @@ class SeriesViewSet(ModelViewSetWithSerializerContext):
     def current(self, request, competition_id=None):
         """Vráti aktuálnu sériu"""
         semester = Semester.objects.filter(
-            competition=competition_id
+            competition=competition_id, is_public=True
         ).current()
         if semester is None:
             raise Http404('Súťaž nemá aktuálny semester')
@@ -981,8 +987,8 @@ class SolutionViewSet(viewsets.ModelViewSet):
 
 
 class SemesterListViewSet(viewsets.ReadOnlyModelViewSet):
-    """Zoznam semestrov (iba základné informácie)"""
-    queryset = Semester.objects.all()
+    """Zoznam zverejnených semestrov (iba základné informácie)"""
+    queryset = Semester.objects.filter(is_public=True)
     serializer_class = SemesterSerializer
     permission_classes = (CompetitionRestrictedPermission,)
     filter_backends = [DjangoFilterBackend,
@@ -1009,6 +1015,9 @@ class SemesterViewSet(ModelViewSetWithSerializerContext):
     ordering_fields = ['start', 'end', 'year']
     ordering = ['-start']
     http_method_names = ['get', 'head', 'put', 'patch', 'post']
+
+    def get_queryset(self):
+        return Semester.filter_visible(super().get_queryset(), self.request.user)
 
     def perform_create(self, serializer):
         """
@@ -1115,7 +1124,7 @@ class SemesterViewSet(ModelViewSetWithSerializerContext):
     def current(self, request, competition_id=None):
         """Vráti aktuálny semester"""
         current_semester = self.get_queryset().filter(
-            competition=competition_id).current()
+            competition=competition_id, is_public=True).current()
         serializer = SemesterWithProblemsSerializer(
             current_semester, many=False)
         return Response(serializer.data)
@@ -1124,7 +1133,7 @@ class SemesterViewSet(ModelViewSetWithSerializerContext):
     def current_results(self, request, competition_id=None):
         """Vráti výsledky pre aktuálny semester"""
         current_semester = self.get_queryset().filter(
-            competition=competition_id).current()
+            competition=competition_id, is_public=True).current()
         current_results = semester_results(current_semester)
         return Response(current_results, status=status.HTTP_201_CREATED)
 
