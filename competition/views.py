@@ -982,7 +982,7 @@ class SolutionViewSet(viewsets.ModelViewSet):
 
 class SemesterListViewSet(viewsets.ReadOnlyModelViewSet):
     """Zoznam semestrov (iba základné informácie)"""
-    queryset = Semester.objects.all()
+    queryset = Semester.objects.prefetch_related('series_set', 'late_tags')
     serializer_class = SemesterSerializer
     permission_classes = (CompetitionRestrictedPermission,)
     filter_backends = [DjangoFilterBackend,
@@ -1009,6 +1009,23 @@ class SemesterViewSet(ModelViewSetWithSerializerContext):
     ordering_fields = ['start', 'end', 'year']
     ordering = ['-start']
     http_method_names = ['get', 'head', 'put', 'patch', 'post']
+
+    def get_queryset(self):
+        # Prefetchnuté série dostanú tento semester ako .semester, takže late_tags
+        # a permission_group stačí načítať tu, nie pre každú sériu
+        return super().get_queryset().select_related('competition').prefetch_related(
+            'late_tags',
+            'competition__permission_group',
+            'publication_set',
+            Prefetch(
+                'series_set',
+                queryset=Series.objects.prefetch_related(Prefetch(
+                    'problems',
+                    queryset=optimize_problem_queryset(
+                        Problem.objects.all(), self.request.user)
+                ))
+            ),
+        )
 
     def perform_create(self, serializer):
         """

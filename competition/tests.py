@@ -183,7 +183,7 @@ class TestSeries(APITestCase, PermissionTestMixin, QueryCountMixin):
                                })
 
 
-class TestSemester(APITestCase, PermissionTestMixin):
+class TestSemester(APITestCase, PermissionTestMixin, QueryCountMixin):
     '''competition/semester'''
 
     URL_PREFIX = '/api/competition/semester'
@@ -218,6 +218,10 @@ class TestSemester(APITestCase, PermissionTestMixin):
         self.assertEqual(response.status_code, 200)
         self.assertTrue(len(response.json()) > 0)
         results_row_assert_format(self, response.json()[0], 2)
+
+    def test_list_query_count_does_not_grow_with_rows(self):
+        '''semester list nemá N+1 dotazy'''
+        self.assert_query_count_constant(self.URL_PREFIX + '/', min_rows=5)
 
     def test_results_query_count_does_not_grow_with_rows(self):
         '''výsledkovky sa počítajú pevným počtom dotazov, nie dotazom na každú bunku'''
