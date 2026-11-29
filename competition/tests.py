@@ -1274,6 +1274,78 @@ class TestCanModifyFilter(APITestCase, PermissionTestMixin):
                     actual, expected, f'{model.__name__} / {user.email}')
 
 
+class TestSemesterParticipantsPermissions(APITestCase, PermissionTestMixin):
+    '''Zoznamy účastníkov obsahujú emaily, čítať ich môže iba staff'''
+
+    fixtures = get_app_fixtures([
+        'base',
+        'user',
+        'personal',
+        'competition'
+    ])
+
+    def setUp(self):
+        self.create_users()
+
+    def test_read_only_for_staff(self):
+        semester_id = models.Solution.objects.get(pk=0).semester_registration.event_id
+        for action_name in ('participants', 'participants-export'):
+            url = f'/api/competition/semester/{semester_id}/{action_name}/'
+            for method in ('get', 'head'):
+                expected = {None: 403, 'competitor': 403, 'strom': 200, 'kricky': 200}
+                for user_type, status in expected.items():
+                    with self.subTest(url=url, method=method, user=user_type):
+                        response = getattr(self.get_client(user_type), method)(url)
+                        self.assertEqual(response.status_code, status)
+
+
+class TestEventRegistrationPermissions(APITestCase, PermissionTestMixin):
+    '''Registrácie obsahujú osobné údaje, čítať ich môže iba staff'''
+
+    URL_PREFIX = '/api/competition/event-registration/'
+
+    fixtures = get_app_fixtures([
+        'base',
+        'user',
+        'personal',
+        'competition'
+    ])
+
+    def setUp(self):
+        self.create_users()
+        # registrácia na súťaž skupiny strom
+        self.registration = next(
+            registration for registration in models.EventRegistration.objects.all()
+            if registration.can_user_modify(self.strom_user))
+        self.detail_url = f'{self.URL_PREFIX}{self.registration.pk}/'
+
+    def test_read_only_for_staff(self):
+        for url in (self.URL_PREFIX, self.detail_url):
+            for method in ('get', 'head', 'options'):
+                expected = {None: 403, 'competitor': 403, 'strom': 200, 'kricky': 200}
+                for user_type, status in expected.items():
+                    with self.subTest(url=url, method=method, user=user_type):
+                        response = getattr(self.get_client(user_type), method)(url)
+                        self.assertEqual(response.status_code, status)
+
+    def test_participant_cannot_read_own_registration(self):
+        user = self.competitior_user
+        self.registration.profile.user = user
+        self.registration.profile.save()
+        client = self.get_client('competitor')
+        self.assertEqual(client.get(self.detail_url).status_code, 403)
+
+    def test_write_only_for_competition_organizer(self):
+        data = {'school': self.registration.school_id}
+        self.check_permissions(self.detail_url, 'PATCH', self.ONLY_STROM_OK_RESPONSES, data)
+        for user_type in (None, 'competitor', 'kricky'):
+            with self.subTest(user=user_type):
+                response = self.get_client(user_type).delete(self.detail_url)
+                self.assertEqual(response.status_code, 403)
+        self.assertEqual(
+            self.get_client('strom').delete(self.detail_url).status_code, 204)
+
+
 class TestListQueryCounts(APITestCase, PermissionTestMixin, QueryCountMixin):
     '''Zoznamy, ktoré serializujú vnorené objekty, nemajú N+1 dotazy'''
 
@@ -1289,7 +1361,7 @@ class TestListQueryCounts(APITestCase, PermissionTestMixin, QueryCountMixin):
 
     def test_list_query_count_does_not_grow_with_rows(self):
         endpoints = [
-            ('/api/competition/event-registration/', 50, (None, 'strom')),
+            ('/api/competition/event-registration/', 50, ('strom',)),
             ('/api/competition/competition/', 10, (None, 'strom')),
             ('/api/competition/event/', 10, (None, 'strom')),
             ('/api/competition/publication/', 2, (None, 'strom')),

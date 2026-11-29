@@ -38,6 +38,7 @@ from competition.models import (SERIES_SUM_METHODS, Camp, Comment,
                                 Vote)
 from competition.permissions import (CommentPermission,
                                      CompetitionRestrictedPermission,
+                                     EventRegistrationPermission,
                                      ProblemPermission)
 from competition.results import (FreezingNotClosedResults,
                                  UserHasInvalidSchool, freeze_semester_results,
@@ -1209,13 +1210,14 @@ class SemesterViewSet(ModelViewSetWithSerializerContext):
         serializer = ProfileExportSerializer(profiles, many=True)
         return serializer
 
-    @action(methods=['get'], detail=True)
+    @action(methods=['get'], detail=True, permission_classes=[IsAdminUser])
     def participants(self, request, pk=None):
         """Vráti všetkých užívateľov zapojených do semestra"""
         serializer = self.__get_participants()
         return Response(serializer.data)
 
-    @action(methods=['get'], detail=True, url_path='participants-export')
+    @action(methods=['get'], detail=True, url_path='participants-export',
+            permission_classes=[IsAdminUser])
     def participants_export(self, request, pk=None):
         """Vráti všetkých užívateľov zapojených do semestra"""
         semester = self.get_object()
@@ -1384,7 +1386,7 @@ class EventRegistrationViewSet(viewsets.ModelViewSet):
     search_fields = ['profile__first_name', 'profile__last_name']
     ordering_fields = ['event__start']
     ordering = ['event__start']
-    permission_classes = (CompetitionRestrictedPermission,)
+    permission_classes = (EventRegistrationPermission,)
 
     def get_serializer_class(self):
         if self.action in ['list', 'retrieve']:
