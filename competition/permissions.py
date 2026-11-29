@@ -64,6 +64,16 @@ class CompetitionRestrictedPermission(permissions.BasePermission):
         return obj.can_user_modify(request.user)
 
 
+class EventRegistrationPermission(CompetitionRestrictedPermission):
+    """
+    Registrácie obsahujú mená, školy a ročníky účastníkov, preto ich ani čítať
+    nemôže nikto okrem staffu. Zapisovať môže iba staff danej súťaže.
+    """
+
+    def has_permission(self, request, view):
+        return request.user.is_authenticated and request.user.is_staff
+
+
 class ProblemPermission(CompetitionRestrictedPermission):
     """Prístup pre Problem """
 
