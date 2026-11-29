@@ -360,6 +360,11 @@ class SolutionSerializer(serializers.ModelSerializer):
     class Meta:
         model = models.Solution
         fields = '__all__'
+        # Null removes the uploaded file (stored as an empty file name)
+        extra_kwargs = {
+            'solution': {'allow_null': True},
+            'corrected_solution': {'allow_null': True},
+        }
 
 
 @ts_interface(context='competition')

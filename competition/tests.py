@@ -539,6 +539,19 @@ class TestSolution(APITestCase, PermissionTestMixin):
                                {'strom': 200}, {'score': 9})
         self.assertEqual(models.Solution.objects.get(pk=0).score, 9)
 
+    def test_staff_can_remove_solution_files(self):
+        '''staff can clear solution and corrected_solution with null'''
+        solution = models.Solution.objects.get(pk=0)
+        solution.solution.name = 'solutions/riesenie.pdf'
+        solution.corrected_solution.name = 'solutions/opravene.pdf'
+        solution.save()
+        self.check_permissions(self.URL_PREFIX + '/0/', 'PATCH',
+                               {'strom': 200},
+                               {'solution': None, 'corrected_solution': None})
+        solution.refresh_from_db()
+        self.assertFalse(solution.solution)
+        self.assertFalse(solution.corrected_solution)
+
     def test_delete_denied_for_anonymous(self):
         '''anonymous delete is rejected'''
         response = self.get_client().delete(self.URL_PREFIX + '/0/')
