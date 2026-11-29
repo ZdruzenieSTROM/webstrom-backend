@@ -271,6 +271,26 @@ class ModelViewSetWithSerializerContext(viewsets.ModelViewSet):
         return context
 
 
+class CheckNewParentMixin:  # pylint: disable=too-few-public-methods
+    """
+    Permission trieda pri úprave overí iba súčasnú súťaž objektu. Tento mixin
+    overí aj nového rodiča, aby sa objekt nedal presunúť do cudzej súťaže.
+    """
+    # Pole serializéra, ktoré určuje, do ktorej súťaže objekt patrí
+    parent_field: str
+
+    def perform_update(self, serializer):
+        if self.parent_field in serializer.validated_data:
+            parent = serializer.validated_data[self.parent_field]
+            user = self.request.user
+            # Odpojiť objekt od rodiča (publikácia, sústredenie) môže iba superuser
+            allowed = user.is_superuser if parent is None else parent.can_user_modify(user)
+            if not allowed:
+                raise exceptions.PermissionDenied(
+                    'Nedostatočné práva na presunutie objektu')
+        super().perform_update(serializer)
+
+
 class CompetitionViewSet(mixins.RetrieveModelMixin,
                          mixins.UpdateModelMixin,
                          mixins.ListModelMixin,
@@ -398,7 +418,7 @@ class CommentViewSet(
         return Response("Komentár bol upravený.", status=status.HTTP_200_OK)
 
 
-class ProblemViewSet(ModelViewSetWithSerializerContext):
+class ProblemViewSet(CheckNewParentMixin, ModelViewSetWithSerializerContext):
     """
     Obsluhuje API endpoint pre Úlohy
     """
@@ -416,6 +436,7 @@ class ProblemViewSet(ModelViewSetWithSerializerContext):
     queryset = Problem.objects.all()
     serializer_class = ProblemSerializer
     permission_classes = (ProblemPermission,)
+    parent_field = 'series'
     filter_backends = [DjangoFilterBackend,
                        filters.OrderingFilter, UnaccentSearchFilter,
                        CanUserModifyFilter]
@@ -729,7 +750,7 @@ class ProblemAdministrationViewSet(ModelViewSetWithSerializerContext):
         return Response(status=status.HTTP_200_OK)
 
 
-class SeriesViewSet(ModelViewSetWithSerializerContext):
+class SeriesViewSet(CheckNewParentMixin, ModelViewSetWithSerializerContext):
     """
     Obsluhuje API endpoint pre Úlohy
     """
@@ -744,6 +765,7 @@ class SeriesViewSet(ModelViewSetWithSerializerContext):
     queryset = Series.objects.all()
     serializer_class = SeriesWithProblemsSerializer
     permission_classes = (CompetitionRestrictedPermission,)
+    parent_field = 'semester'
     http_method_names = ['get', 'head', 'put', 'patch', "post"]
     filter_backends = [
         DjangoFilterBackend,
@@ -1037,11 +1059,12 @@ class SemesterListViewSet(viewsets.ReadOnlyModelViewSet):
     ordering_fields = ['start', 'end', 'year']
 
 
-class SemesterViewSet(ModelViewSetWithSerializerContext):
+class SemesterViewSet(CheckNewParentMixin, ModelViewSetWithSerializerContext):
     """Semestre - aj so sériami a problémami"""
     queryset = Semester.objects.all()
     serializer_class = SemesterWithProblemsSerializer
     permission_classes = (CompetitionRestrictedPermission,)
+    parent_field = 'competition'
     filter_backends = [DjangoFilterBackend,
                        UnaccentSearchFilter, filters.OrderingFilter,
                        CanUserModifyFilter]
@@ -1251,7 +1274,7 @@ class SemesterViewSet(ModelViewSetWithSerializerContext):
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 
 
-class EventViewSet(ModelViewSetWithSerializerContext):
+class EventViewSet(CheckNewParentMixin, ModelViewSetWithSerializerContext):
     """Ročníky akcií (napríklad Matboj 2021)"""
     class EventFilterSet(FilterSet):
 
@@ -1283,6 +1306,7 @@ class EventViewSet(ModelViewSetWithSerializerContext):
     queryset = Event.objects.all()
     serializer_class = EventSerializer
     permission_classes = (CompetitionRestrictedPermission,)
+    parent_field = 'competition'
     filter_backends = [DjangoFilterBackend,
                        UnaccentSearchFilter, filters.OrderingFilter,
                        CanUserModifyFilter]
@@ -1355,7 +1379,7 @@ class EventViewSet(ModelViewSetWithSerializerContext):
         return Response(serializer.data)
 
 
-class EventRegistrationViewSet(viewsets.ModelViewSet):
+class EventRegistrationViewSet(CheckNewParentMixin, viewsets.ModelViewSet):
     """Registrácie na akcie"""
 
     class EventRegistrationFilterSet(FilterSet):
@@ -1387,6 +1411,7 @@ class EventRegistrationViewSet(viewsets.ModelViewSet):
     ordering_fields = ['event__start']
     ordering = ['event__start']
     permission_classes = (EventRegistrationPermission,)
+    parent_field = 'event'
 
     def get_serializer_class(self):
         if self.action in ['list', 'retrieve']:
@@ -1406,11 +1431,12 @@ class PublicationTypeViewSet(viewsets.ReadOnlyModelViewSet):
     serializer_class = PublicationTypeSerializer
 
 
-class PublicationViewSet(viewsets.ModelViewSet):
+class PublicationViewSet(CheckNewParentMixin, viewsets.ModelViewSet):
     """Publikácie(výsledky, brožúrky, časopisy, ...)"""
     queryset = Publication.objects.select_related('event__competition', 'event__semester')
     serializer_class = PublicationSerializer
     permission_classes = (CompetitionRestrictedPermission,)
+    parent_field = 'event'
     filter_backends = [DjangoFilterBackend,
                        UnaccentSearchFilter, filters.OrderingFilter,
                        CanUserModifyFilter]
@@ -1458,7 +1484,7 @@ class LateTagViewSet(viewsets.ReadOnlyModelViewSet):
     serializer_class = LateTagSerializer
 
 
-class CampViewSet(viewsets.ModelViewSet):
+class CampViewSet(CheckNewParentMixin, viewsets.ModelViewSet):
     """Sústredenia"""
     class CampFilterSet(FilterSet):
         competition = ModelChoiceFilter(
@@ -1479,6 +1505,7 @@ class CampViewSet(viewsets.ModelViewSet):
         'event__competition').prefetch_related('links')
     serializer_class = CampSerializer
     permission_classes = (CompetitionRestrictedPermission,)
+    parent_field = 'event'
     filter_backends = [DjangoFilterBackend,
                        UnaccentSearchFilter, filters.OrderingFilter]
     filterset_class = CampFilterSet
@@ -1498,10 +1525,3 @@ class CampViewSet(viewsets.ModelViewSet):
         else:
             raise exceptions.PermissionDenied(
                 'Nedostatočné práva na vytvorenie tohoto objektu')
-
-    def perform_update(self, serializer):
-        if 'event' in serializer.validated_data and not Camp.can_user_create(
-                self.request.user, serializer.validated_data):
-            raise exceptions.PermissionDenied(
-                'Nedostatočné práva na presunutie sústredenia do tohto eventu')
-        serializer.save()
