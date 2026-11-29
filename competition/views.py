@@ -1221,9 +1221,11 @@ class SemesterViewSet(ModelViewSetWithSerializerContext):
     def participants_export(self, request, pk=None):
         """Vráti všetkých užívateľov zapojených do semestra"""
         semester = self.get_object()
+        # Historické zamrazené výsledkovky nemajú id profilu (ani e-mail), preskočia sa
         ordered_profile_ids = [
             row['registration']['profile']['id']
             for row in semester_results(semester)
+            if 'id' in row['registration']['profile']
         ]
         profiles = Profile.objects.only(
             'user').filter(pk__in=ordered_profile_ids)
