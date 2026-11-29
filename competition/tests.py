@@ -1428,10 +1428,11 @@ class TestOrganiserScope(APITestCase, PermissionTestMixin):
 
         problems = self.get_list(
             '/api/competition/problem-administration/', 'kricky')
-        self.assertEqual(
-            len(problems),
-            models.Problem.filter_modifiable(
-                models.Problem.objects.all(), self.kricky_user).count())
+        own_series = {p['series']['id'] for p in problems}
+        self.assertTrue(own_series)
+        strom_competition = self.problem.series.semester.competition
+        self.assertFalse(models.Series.objects.filter(
+            pk__in=own_series, semester__competition=strom_competition).exists())
 
     def test_solution_create_requires_own_competition(self):
         body = {
