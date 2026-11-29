@@ -21,6 +21,7 @@ from competition.utils import sum_methods
 from competition.utils.validations import validate_points
 from competition.views import (parse_corrected_solution_file_name,
                                parse_corrected_solution_name_parts)
+from personal.models import Profile
 from tests.test_utils import PermissionTestMixin, get_app_fixtures
 
 series_expected_keys = [
@@ -1344,6 +1345,81 @@ class TestEventRegistrationPermissions(APITestCase, PermissionTestMixin):
                 self.assertEqual(response.status_code, 403)
         self.assertEqual(
             self.get_client('strom').delete(self.detail_url).status_code, 204)
+
+
+class TestMyEventRegistrations(APITestCase, PermissionTestMixin):
+    '''competition/event-registration/my: vlastné registrácie prihláseného používateľa'''
+
+    URL = '/api/competition/event-registration/my/'
+
+    fixtures = get_app_fixtures([
+        'base',
+        'user',
+        'personal',
+        'competition'
+    ])
+
+    def setUp(self):
+        self.create_users()
+        # profily zoradené podľa počtu registrácií (najviac prvé)
+        self.registration_counts = list(
+            models.EventRegistration.objects.values_list('profile')
+            .annotate(count=Count('pk')).order_by('-count', 'profile'))
+
+    def assign_profile(self, user, profile_id):
+        profile = Profile.objects.get(pk=profile_id)
+        profile.user = user
+        profile.save()
+        return profile
+
+    def expected_ids(self, profile):
+        return list(models.EventRegistration.objects.filter(profile=profile)
+                    .order_by('event__start', 'pk').values_list('pk', flat=True))
+
+    def test_anonymous_is_denied(self):
+        self.assertIn(self.get_client().get(self.URL).status_code, (401, 403))
+
+    def test_user_without_profile_gets_empty_list(self):
+        response = self.get_client('competitor').get(self.URL)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), [])
+
+    def test_returns_only_own_registrations(self):
+        (own_id, _), (other_id, _) = self.registration_counts[:2]
+        own = self.assign_profile(self.competitior_user, own_id)
+        other = self.assign_profile(self.strom_user, other_id)
+        for user_type, profile, foreign in (('competitor', own, other),
+                                            ('strom', other, own)):
+            with self.subTest(user=user_type):
+                response = self.get_client(user_type).get(self.URL)
+                self.assertEqual(response.status_code, 200)
+                data = response.json()
+                ids = [registration['id'] for registration in data]
+                self.assertGreater(len(ids), 1)
+                self.assertEqual(ids, self.expected_ids(profile))
+                self.assertTrue(all(registration['profile']['id'] == profile.pk
+                                    for registration in data))
+                self.assertFalse(set(ids) & set(self.expected_ids(foreign)))
+                self.assertEqual(
+                    set(data[0]),
+                    {'id', 'school', 'grade', 'profile', 'verbose_name', 'event'})
+
+    def test_query_count_does_not_grow_with_rows(self):
+        single = next(item for item in self.registration_counts if item[1] == 1)
+        most = self.registration_counts[0]
+        self.assertGreater(most[1], 1)
+        counts = []
+        for profile_id, registration_count in (single, most):
+            self.assign_profile(self.competitior_user, profile_id)
+            self.get_client('competitor')
+            with CaptureQueriesContext(connection) as queries:
+                response = self.client.get(self.URL)
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(len(response.json()), registration_count)
+            counts.append(len(queries))
+            # uvoľní profil pre ďalšie kolo (OneToOne na používateľa)
+            Profile.objects.filter(pk=profile_id).update(user=None)
+        self.assertEqual(counts[0], counts[1])
 
 
 class TestListQueryCounts(APITestCase, PermissionTestMixin, QueryCountMixin):

@@ -1389,9 +1389,18 @@ class EventRegistrationViewSet(viewsets.ModelViewSet):
     permission_classes = (EventRegistrationPermission,)
 
     def get_serializer_class(self):
-        if self.action in ['list', 'retrieve']:
+        if self.action in ['list', 'retrieve', 'my']:
             return EventRegistrationReadSerializer
         return EventRegistrationWriteSerializer
+
+    @action(methods=['get'], detail=False, permission_classes=[IsAuthenticated])
+    def my(self, request):
+        """Registrácie prihláseného používateľa, bez stránkovania"""
+        # Filter cez profile__user namiesto request.user.profile: používateľ
+        # bez profilu dostane prázdny zoznam a nie výnimku
+        registrations = self.get_queryset().filter(
+            profile__user=request.user).order_by('event__start', 'pk')
+        return Response(self.get_serializer(registrations, many=True).data)
 
     def perform_create(self, serializer):
         if not EventRegistration.can_user_create(self.request.user, serializer.validated_data):
