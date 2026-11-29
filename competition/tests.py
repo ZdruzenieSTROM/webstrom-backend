@@ -1,5 +1,4 @@
 # pylint: disable=too-many-lines
-import csv
 import json
 import shutil
 import tempfile
@@ -1303,7 +1302,7 @@ class TestSemesterParticipantsPermissions(APITestCase, PermissionTestMixin):
 
 
 class TestSemesterParticipantsExport(APITestCase, PermissionTestMixin):
-    '''Export účastníkov zo semestra so zamrazenou výsledkovkou'''
+    '''Export účastníkov z historického semestra'''
 
     fixtures = get_app_fixtures([
         'base',
@@ -1317,14 +1316,10 @@ class TestSemesterParticipantsExport(APITestCase, PermissionTestMixin):
         self.semester = models.Solution.objects.get(pk=0).semester_registration.event.semester
         self.url = f'/api/competition/semester/{self.semester.pk}/participants-export/'
 
-    def export(self):
-        response = self.get_client('strom').get(self.url)
-        self.assertEqual(response.status_code, 200)
-        return list(csv.DictReader(response.content.decode().splitlines()))
-
-    def test_frozen_results_without_ids(self):
-        '''Historické výsledkovky nemajú id, export má iba hlavičku'''
-        self.assertTrue(len(self.export()) > 1)
+    def test_historical_semester(self):
+        '''Historický semester nemá riešenia ani id riešiteľov, export sa odmietne'''
+        client = self.get_client('strom')
+        self.assertEqual(client.get(self.url).status_code, 200)
         rows = semester_results(self.semester)
         for row in rows:
             registration = row['registration']
@@ -1336,8 +1331,10 @@ class TestSemesterParticipantsExport(APITestCase, PermissionTestMixin):
             }
         self.semester.frozen_results = json.dumps(rows)
         self.semester.save()
+        models.Solution.objects.filter(problem__series__semester=self.semester).delete()
 
-        self.assertEqual(self.export(), [])
+        response = client.get(self.url)
+        self.assertContains(response, 'nie je zoznam riešiteľov dostupný', status_code=404)
 
 
 class TestEventRegistrationPermissions(APITestCase, PermissionTestMixin):
