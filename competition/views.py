@@ -283,7 +283,7 @@ class CheckNewParentMixin:  # pylint: disable=too-few-public-methods
         if self.parent_field in serializer.validated_data:
             parent = serializer.validated_data[self.parent_field]
             user = self.request.user
-            # Objekt bez rodiča (publikácia bez eventu) môže vytvoriť iba superuser
+            # Odpojiť objekt od rodiča (publikácia, sústredenie) môže iba superuser
             allowed = user.is_superuser if parent is None else parent.can_user_modify(user)
             if not allowed:
                 raise exceptions.PermissionDenied(
@@ -1484,7 +1484,7 @@ class LateTagViewSet(viewsets.ReadOnlyModelViewSet):
     serializer_class = LateTagSerializer
 
 
-class CampViewSet(viewsets.ModelViewSet):
+class CampViewSet(CheckNewParentMixin, viewsets.ModelViewSet):
     """Sústredenia"""
     class CampFilterSet(FilterSet):
         competition = ModelChoiceFilter(
@@ -1505,6 +1505,7 @@ class CampViewSet(viewsets.ModelViewSet):
         'event__competition').prefetch_related('links')
     serializer_class = CampSerializer
     permission_classes = (CompetitionRestrictedPermission,)
+    parent_field = 'event'
     filter_backends = [DjangoFilterBackend,
                        UnaccentSearchFilter, filters.OrderingFilter]
     filterset_class = CampFilterSet
@@ -1524,10 +1525,3 @@ class CampViewSet(viewsets.ModelViewSet):
         else:
             raise exceptions.PermissionDenied(
                 'Nedostatočné práva na vytvorenie tohoto objektu')
-
-    def perform_update(self, serializer):
-        if 'event' in serializer.validated_data and not Camp.can_user_create(
-                self.request.user, serializer.validated_data):
-            raise exceptions.PermissionDenied(
-                'Nedostatočné práva na presunutie sústredenia do tohto eventu')
-        serializer.save()
