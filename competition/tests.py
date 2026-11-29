@@ -21,7 +21,7 @@ from competition.utils import sum_methods
 from competition.utils.validations import validate_points
 from competition.views import (parse_corrected_solution_file_name,
                                parse_corrected_solution_name_parts)
-from personal.models import Profile
+from personal.models import Profile, School
 from tests.test_utils import PermissionTestMixin, get_app_fixtures
 
 series_expected_keys = [
@@ -1361,15 +1361,19 @@ class TestMyEventRegistrations(APITestCase, PermissionTestMixin):
 
     def setUp(self):
         self.create_users()
-        # profily zoradené podľa počtu registrácií (najviac prvé)
-        self.registration_counts = list(
-            models.EventRegistration.objects.values_list('profile')
-            .annotate(count=Count('pk')).order_by('-count', 'profile'))
+        # registrácie si testy vytvárajú samy, nezávisle od obsahu fixtures
+        self.school = School.objects.order_by('pk').first()
+        self.grade = models.Grade.objects.order_by('pk').first()
+        self.events = list(models.Event.objects.order_by('start', 'pk')[:4])
+        self.assertEqual(len(self.events), 4)
 
-    def assign_profile(self, user, profile_id):
-        profile = Profile.objects.get(pk=profile_id)
-        profile.user = user
-        profile.save()
+    def make_profile(self, user, registration_count, name):
+        profile = Profile.objects.create(
+            first_name=name, last_name='Testovací', user=user,
+            school=self.school, year_of_graduation=2030)
+        for event in self.events[:registration_count]:
+            models.EventRegistration.objects.create(
+                profile=profile, school=self.school, grade=self.grade, event=event)
         return profile
 
     def expected_ids(self, profile):
@@ -1380,22 +1384,24 @@ class TestMyEventRegistrations(APITestCase, PermissionTestMixin):
         self.assertIn(self.get_client().get(self.URL).status_code, (401, 403))
 
     def test_user_without_profile_gets_empty_list(self):
+        self.make_profile(None, 2, 'Bezpouzivatela')
         response = self.get_client('competitor').get(self.URL)
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json(), [])
 
     def test_returns_only_own_registrations(self):
-        (own_id, _), (other_id, _) = self.registration_counts[:2]
-        own = self.assign_profile(self.competitior_user, own_id)
-        other = self.assign_profile(self.strom_user, other_id)
-        for user_type, profile, foreign in (('competitor', own, other),
-                                            ('strom', other, own)):
+        own = self.make_profile(self.competitior_user, 3, 'Sutaziaci')
+        other = self.make_profile(self.strom_user, 2, 'Veduci')
+        # registrácie profilu bez používateľa sa nikomu nezobrazia
+        self.make_profile(None, 4, 'Bezpouzivatela')
+        for user_type, profile, foreign, count in (('competitor', own, other, 3),
+                                                   ('strom', other, own, 2)):
             with self.subTest(user=user_type):
                 response = self.get_client(user_type).get(self.URL)
                 self.assertEqual(response.status_code, 200)
                 data = response.json()
                 ids = [registration['id'] for registration in data]
-                self.assertGreater(len(ids), 1)
+                self.assertEqual(len(ids), count)
                 self.assertEqual(ids, self.expected_ids(profile))
                 self.assertTrue(all(registration['profile']['id'] == profile.pk
                                     for registration in data))
@@ -1412,20 +1418,18 @@ class TestMyEventRegistrations(APITestCase, PermissionTestMixin):
                     self.expected_ids(profile))
 
     def test_query_count_does_not_grow_with_rows(self):
-        single = next(item for item in self.registration_counts if item[1] == 1)
-        most = self.registration_counts[0]
-        self.assertGreater(most[1], 1)
         counts = []
-        for profile_id, registration_count in (single, most):
-            self.assign_profile(self.competitior_user, profile_id)
+        for registration_count in (1, 4):
+            profile = self.make_profile(
+                self.competitior_user, registration_count, f'Sutaziaci{registration_count}')
             client = self.get_client('competitor')
             with CaptureQueriesContext(connection) as queries:
                 response = client.get(self.URL)
             self.assertEqual(response.status_code, 200)
             self.assertEqual(len(response.json()), registration_count)
             counts.append(len(queries))
-            # uvoľní profil pre ďalšie kolo (OneToOne na používateľa)
-            Profile.objects.filter(pk=profile_id).update(user=None)
+            # uvoľní používateľa pre ďalšie kolo (OneToOne na profil)
+            Profile.objects.filter(pk=profile.pk).update(user=None)
         self.assertEqual(counts[0], counts[1])
 
 
