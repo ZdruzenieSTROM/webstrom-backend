@@ -1262,7 +1262,7 @@ class TestCanModifyFilter(APITestCase, PermissionTestMixin):
 
 
 class TestSemesterParticipantsPermissions(APITestCase, PermissionTestMixin):
-    '''Zoznamy účastníkov obsahujú emaily, čítať ich môže iba staff'''
+    '''Zoznamy účastníkov obsahujú emaily, čítať ich môže iba vedúci súťaže'''
 
     fixtures = get_app_fixtures([
         'base',
@@ -1274,12 +1274,12 @@ class TestSemesterParticipantsPermissions(APITestCase, PermissionTestMixin):
     def setUp(self):
         self.create_users()
 
-    def test_read_only_for_staff(self):
+    def test_read_only_for_own_organiser(self):
         semester_id = models.Solution.objects.get(pk=0).semester_registration.event_id
         for action_name in ('participants', 'participants-export'):
             url = f'/api/competition/semester/{semester_id}/{action_name}/'
             for method in ('get', 'head'):
-                expected = {None: 403, 'competitor': 403, 'strom': 200, 'kricky': 200}
+                expected = {None: 403, 'competitor': 403, 'strom': 200, 'kricky': 403}
                 for user_type, status in expected.items():
                     with self.subTest(url=url, method=method, user=user_type):
                         response = getattr(self.get_client(user_type), method)(url)

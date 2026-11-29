@@ -21,7 +21,7 @@ from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework import exceptions, filters, mixins, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError
-from rest_framework.permissions import IsAdminUser, IsAuthenticated
+from rest_framework.permissions import IsAuthenticated
 from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.utils.urls import replace_query_param
@@ -1241,14 +1241,15 @@ class SemesterViewSet(ModelViewSetWithSerializerContext):
         serializer = ProfileExportSerializer(profiles, many=True)
         return serializer
 
-    @action(methods=['get'], detail=True, permission_classes=[IsAdminUser])
+    @action(methods=['get'], detail=True,
+            permission_classes=[CompetitionOrganiserPermission])
     def participants(self, request, pk=None):
         """Vráti všetkých užívateľov zapojených do semestra"""
         serializer = self.__get_participants()
         return Response(serializer.data)
 
     @action(methods=['get'], detail=True, url_path='participants-export',
-            permission_classes=[IsAdminUser])
+            permission_classes=[CompetitionOrganiserPermission])
     def participants_export(self, request, pk=None):
         """Vráti všetkých užívateľov zapojených do semestra"""
         semester = self.get_object()
