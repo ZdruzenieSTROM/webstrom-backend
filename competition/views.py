@@ -704,7 +704,10 @@ class ProblemAdministrationViewSet(ModelViewSetWithSerializerContext):
     def get_queryset(self):
         queryset = super().get_queryset()
         if self.action == 'list':
-            queryset = Problem.filter_modifiable(queryset, self.request.user)
+            # Join namiesto Problem.filter_modifiable: vnorené poddotazy sú pomalé
+            queryset = queryset.filter(
+                series__semester__competition__in=Competition.filter_modifiable(
+                    Competition.objects.all(), self.request.user))
         return queryset.select_related('series', 'correction').prefetch_related(
             'correction__corrected_by__profile',
             'correction__best_solution__semester_registration__profile',
@@ -939,7 +942,10 @@ class SolutionViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         queryset = super().get_queryset()
         if self.action == 'list':
-            queryset = Solution.filter_modifiable(queryset, self.request.user)
+            # Join namiesto Solution.filter_modifiable: vnorené poddotazy sú pomalé
+            queryset = queryset.filter(
+                problem__series__semester__competition__in=Competition.filter_modifiable(
+                    Competition.objects.all(), self.request.user))
         return queryset
 
     def perform_create(self, serializer):
