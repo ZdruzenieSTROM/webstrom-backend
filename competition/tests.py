@@ -1403,6 +1403,13 @@ class TestMyEventRegistrations(APITestCase, PermissionTestMixin):
                 self.assertEqual(
                     set(data[0]),
                     {'id', 'school', 'grade', 'profile', 'verbose_name', 'event'})
+                # filtrovacie parametre sa ignorujú, vždy len vlastné registrácie
+                filtered = self.get_client(user_type).get(
+                    self.URL, {'profile': foreign.pk})
+                self.assertEqual(filtered.status_code, 200)
+                self.assertEqual(
+                    [registration['id'] for registration in filtered.json()],
+                    self.expected_ids(profile))
 
     def test_query_count_does_not_grow_with_rows(self):
         single = next(item for item in self.registration_counts if item[1] == 1)
@@ -1411,9 +1418,9 @@ class TestMyEventRegistrations(APITestCase, PermissionTestMixin):
         counts = []
         for profile_id, registration_count in (single, most):
             self.assign_profile(self.competitior_user, profile_id)
-            self.get_client('competitor')
+            client = self.get_client('competitor')
             with CaptureQueriesContext(connection) as queries:
-                response = self.client.get(self.URL)
+                response = client.get(self.URL)
             self.assertEqual(response.status_code, 200)
             self.assertEqual(len(response.json()), registration_count)
             counts.append(len(queries))
