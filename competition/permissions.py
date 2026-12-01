@@ -74,6 +74,16 @@ class EventRegistrationPermission(CompetitionRestrictedPermission):
         return request.user.is_authenticated and request.user.is_staff
 
 
+class CompetitionOrganiserPermission(permissions.IsAdminUser):
+    """
+    Čítanie aj zápis iba pre vedúceho súťaže, do ktorej objekt patrí.
+    Zoznamy (bez objektu) musia výsledky filtrovať samy cez filter_modifiable.
+    """
+
+    def has_object_permission(self, request, view, obj):
+        return obj.can_user_modify(request.user)
+
+
 class ProblemPermission(CompetitionRestrictedPermission):
     """Prístup pre Problem """
 

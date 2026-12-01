@@ -280,13 +280,13 @@ class TestSemester(APITestCase, PermissionTestMixin, QueryCountMixin):
 
     def test_staff_only_points_permissions(self):
         self.check_permissions(self.URL_PREFIX + '/0/schools',
-                               'GET', self.ONLY_STAFF_OK_RESPONSES, {})
+                               'GET', self.ONLY_STROM_OK_RESPONSES, {})
         self.check_permissions(self.URL_PREFIX + '/0/offline-schools',
-                               'GET', self.ONLY_STAFF_OK_RESPONSES, {})
+                               'GET', self.ONLY_STROM_OK_RESPONSES, {})
         self.check_permissions(self.URL_PREFIX + '/0/invitations/30/20',
-                               'GET', self.ONLY_STAFF_OK_RESPONSES, {})
+                               'GET', self.ONLY_STROM_OK_RESPONSES, {})
         self.check_permissions(self.URL_PREFIX + '/0/school-invitations/30/20',
-                               'GET', self.ONLY_STAFF_OK_RESPONSES, {})
+                               'GET', self.ONLY_STROM_OK_RESPONSES, {})
 
 
 class TestHiddenSemester(APITestCase, PermissionTestMixin):
@@ -505,7 +505,7 @@ class TestSolution(APITestCase, PermissionTestMixin):
         ''' add_positive_vote OK'''
         self.check_permissions(self.URL_PREFIX + '/0/add-positive-vote/',
                                'POST',
-                               self.ONLY_STAFF_OK_RESPONSES, {})
+                               self.ONLY_STROM_OK_RESPONSES, {})
         vote = models.Solution.objects.get(pk=0).vote
         self.assertEqual(vote, 1)
 
@@ -513,7 +513,7 @@ class TestSolution(APITestCase, PermissionTestMixin):
         ''' add_negative_vote OK'''
         self.check_permissions(self.URL_PREFIX + '/0/add-negative-vote/',
                                'POST',
-                               self.ONLY_STAFF_OK_RESPONSES, {})
+                               self.ONLY_STROM_OK_RESPONSES, {})
         vote = models.Solution.objects.get(pk=0).vote
         self.assertEqual(vote, -1)
 
@@ -522,7 +522,7 @@ class TestSolution(APITestCase, PermissionTestMixin):
         models.Solution.objects.get(pk=0).set_vote(1)
         self.check_permissions(self.URL_PREFIX + '/0/remove-vote/',
                                'POST',
-                               self.ONLY_STAFF_OK_RESPONSES, {})
+                               self.ONLY_STROM_OK_RESPONSES, {})
         vote = models.Solution.objects.get(pk=0).vote
         self.assertEqual(vote, 0)
 
@@ -1276,7 +1276,7 @@ class TestCanModifyFilter(APITestCase, PermissionTestMixin):
 
 
 class TestSemesterParticipantsPermissions(APITestCase, PermissionTestMixin):
-    '''Zoznamy účastníkov obsahujú emaily, čítať ich môže iba staff'''
+    '''Zoznamy účastníkov obsahujú emaily, čítať ich môže iba vedúci súťaže'''
 
     fixtures = get_app_fixtures([
         'base',
@@ -1288,12 +1288,12 @@ class TestSemesterParticipantsPermissions(APITestCase, PermissionTestMixin):
     def setUp(self):
         self.create_users()
 
-    def test_read_only_for_staff(self):
+    def test_read_only_for_own_organiser(self):
         semester_id = models.Solution.objects.get(pk=0).semester_registration.event_id
         for action_name in ('participants', 'participants-export'):
             url = f'/api/competition/semester/{semester_id}/{action_name}/'
             for method in ('get', 'head'):
-                expected = {None: 403, 'competitor': 403, 'strom': 200, 'kricky': 200}
+                expected = {None: 403, 'competitor': 403, 'strom': 200, 'kricky': 403}
                 for user_type, status in expected.items():
                     with self.subTest(url=url, method=method, user=user_type):
                         response = getattr(self.get_client(user_type), method)(url)
@@ -1457,3 +1457,96 @@ class TestListQueryCounts(APITestCase, PermissionTestMixin, QueryCountMixin):
         for url, min_rows, user_types in endpoints:
             with self.subTest(url=url):
                 self.assert_query_count_constant(url, min_rows, user_types)
+
+
+class TestOrganiserScope(APITestCase, PermissionTestMixin):
+    '''Vedúci jednej súťaže nesmie čítať ani meniť dáta inej súťaže'''
+
+    fixtures = get_app_fixtures([
+        'base',
+        'user',
+        'personal',
+        'competition'
+    ])
+
+    def setUp(self):
+        self.create_users()
+        # Riešenie 0 patrí do súťaže STROM, ktorej vedúcim je iba 'strom'
+        self.solution = models.Solution.objects.get(pk=0)
+        self.problem = self.solution.problem
+
+    def assert_forbidden_for_other_organiser(self, method, url, body=None):
+        client = self.get_client('kricky')
+        response = getattr(client, method)(url, body or {}, format='json')
+        self.assertEqual(response.status_code, 403, f'{method} {url}')
+
+    def get_list(self, url, user_type):
+        response = self.get_client(user_type).get(url)
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        return data['results'] if isinstance(data, dict) else data
+
+    def test_other_organiser_is_forbidden(self):
+        administration = f'/api/competition/problem-administration/{self.problem.pk}/'
+        problem = f'/api/competition/problem/{self.problem.pk}/'
+        solution = f'/api/competition/solution/{self.solution.pk}/'
+        requests = [
+            ('get', administration),
+            ('patch', administration),
+            ('delete', administration),
+            ('post', administration + 'upload-points/'),
+            ('get', problem + 'stats/'),
+            ('get', problem + 'download-solutions/'),
+            ('post', problem + 'upload-model-solution/'),
+            ('post', problem + 'upload-corrected/'),
+            ('get', solution),
+            ('patch', solution),
+            ('delete', solution),
+        ]
+        for method, url in requests:
+            with self.subTest(method=method, url=url):
+                self.assert_forbidden_for_other_organiser(method, url)
+        self.assertTrue(models.Problem.objects.filter(pk=self.problem.pk).exists())
+        self.assertTrue(models.Solution.objects.filter(pk=self.solution.pk).exists())
+
+    def test_own_organiser_is_allowed(self):
+        for url in (f'/api/competition/problem-administration/{self.problem.pk}/',
+                    f'/api/competition/problem/{self.problem.pk}/stats/',
+                    f'/api/competition/solution/{self.solution.pk}/'):
+            with self.subTest(url=url):
+                response = self.get_client('strom').get(url)
+                self.assertEqual(response.status_code, 200)
+        response = self.get_client('strom').delete(
+            f'/api/competition/solution/{self.solution.pk}/')
+        self.assertEqual(response.status_code, 204)
+
+    def test_lists_contain_only_own_competitions(self):
+        self.assertEqual(
+            len(self.get_list('/api/competition/solution/', 'kricky')), 0)
+        self.assertTrue(
+            len(self.get_list('/api/competition/solution/', 'strom')) > 0)
+
+        problems = self.get_list(
+            '/api/competition/problem-administration/', 'kricky')
+        own_series = {p['series']['id'] for p in problems}
+        self.assertTrue(own_series)
+        strom_competition = self.problem.series.semester.competition
+        self.assertFalse(models.Series.objects.filter(
+            pk__in=own_series, semester__competition=strom_competition).exists())
+
+    def test_solution_create_requires_own_competition(self):
+        body = {
+            'problem': self.problem.pk,
+            'semester_registration': self.solution.semester_registration_id,
+        }
+        self.check_permissions('/api/competition/solution/', 'POST',
+                               {'kricky': 403, 'strom': 201}, body)
+
+    def test_solution_cannot_be_moved_to_other_competition(self):
+        other_problem = models.Problem.objects.filter(
+            series__semester__competition=1).first()
+        self.check_permissions(
+            f'/api/competition/solution/{self.solution.pk}/', 'PATCH',
+            {'strom': 403}, {'problem': other_problem.pk})
+        self.solution.refresh_from_db()
+        self.assertEqual(self.solution.problem_id, self.problem.pk)

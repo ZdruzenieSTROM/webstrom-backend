@@ -70,6 +70,8 @@ class ProfileViewSet(viewsets.ModelViewSet):
     permission_classes = [IsAdminUser]
     filter_backends = [DjangoFilterBackend, SearchFilter]
     search_fields = ['first_name', 'last_name']
+    # Bez DELETE: profil maže iba superuser cez Django admin
+    http_method_names = ['get', 'head', 'options', 'post', 'put', 'patch']
 
     # pylint: disable=inconsistent-return-statements
     @action(methods=['get', 'put'], detail=False, permission_classes=[IsAuthenticated])

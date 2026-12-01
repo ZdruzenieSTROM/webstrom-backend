@@ -21,7 +21,7 @@ from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework import exceptions, filters, mixins, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError
-from rest_framework.permissions import IsAdminUser, IsAuthenticated
+from rest_framework.permissions import IsAuthenticated
 from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.utils.urls import replace_query_param
@@ -37,6 +37,7 @@ from competition.models import (SERIES_SUM_METHODS, Camp, Comment,
                                 PublicationType, Semester, Series, Solution,
                                 Vote)
 from competition.permissions import (CommentPermission,
+                                     CompetitionOrganiserPermission,
                                      CompetitionRestrictedPermission,
                                      EventRegistrationPermission,
                                      ProblemPermission)
@@ -494,7 +495,8 @@ class ProblemViewSet(ModelViewSetWithSerializerContext):
 
         return Response("Komentár bol pridaný", status=status.HTTP_201_CREATED)
 
-    @action(methods=['get'], detail=True, permission_classes=[IsAdminUser])
+    @action(methods=['get'], detail=True,
+            permission_classes=[CompetitionOrganiserPermission])
     def stats(self, request, pk=None):
         """Vráti štatistiky úlohy (histogram, počet riešiteľov...)"""
         return Response(self.get_object().get_stats())
@@ -546,7 +548,8 @@ class ProblemViewSet(ModelViewSetWithSerializerContext):
         return Response(status=status.HTTP_201_CREATED)
 
     @action(methods=['post'], detail=True, url_name='upload-model-solution',
-            url_path='upload-model-solution',  permission_classes=[IsAdminUser])
+            url_path='upload-model-solution',
+            permission_classes=[CompetitionOrganiserPermission])
     def upload_model_solution(self, request, pk=None):
         """Nahrá užívateľské riešenie k úlohe"""
         problem: Problem = self.get_object()
@@ -602,7 +605,7 @@ class ProblemViewSet(ModelViewSetWithSerializerContext):
         response['Cache-Control'] = 'private, max-age=300, must-revalidate'
         return response
 
-    @action(methods=['get'], detail=True, permission_classes=[IsAdminUser],
+    @action(methods=['get'], detail=True, permission_classes=[CompetitionOrganiserPermission],
             url_path='download-solutions')
     def download_solutions(self, request, pk=None):
         """Vráti .zip archív všetkých užívateľských riešení k úlohe"""
@@ -627,7 +630,7 @@ class ProblemViewSet(ModelViewSetWithSerializerContext):
 
         return response
 
-    @action(methods=['post'], detail=True, permission_classes=[IsAdminUser],
+    @action(methods=['post'], detail=True, permission_classes=[CompetitionOrganiserPermission],
             url_path='upload-corrected')
     def upload_solutions_with_points(self, request, pk=None):
         """Nahrá .zip archív s opravenými riešeniami (pdf-kami)."""
@@ -696,10 +699,16 @@ class ProblemViewSet(ModelViewSetWithSerializerContext):
 class ProblemAdministrationViewSet(ModelViewSetWithSerializerContext):
     queryset = Problem.objects.all()
     serializer_class = ProblemWithSolutionsSerializer
-    permission_classes = (IsAdminUser,)
+    permission_classes = (CompetitionOrganiserPermission,)
 
     def get_queryset(self):
-        return super().get_queryset().select_related('series', 'correction').prefetch_related(
+        queryset = super().get_queryset()
+        if self.action == 'list':
+            # Join namiesto Problem.filter_modifiable: vnorené poddotazy sú pomalé
+            queryset = queryset.filter(
+                series__semester__competition__in=Competition.filter_modifiable(
+                    Competition.objects.all(), self.request.user))
+        return queryset.select_related('series', 'correction').prefetch_related(
             'correction__corrected_by__profile',
             'correction__best_solution__semester_registration__profile',
             Prefetch('solution_set', queryset=Solution.objects.select_related(
@@ -928,24 +937,49 @@ class SolutionViewSet(viewsets.ModelViewSet):
     # Participants reach their own solutions through ProblemViewSet
     # (upload-solution, my-solution, corrected-solution); this listing
     # exposes every participant's name and score.
-    permission_classes = (IsAdminUser,)
+    permission_classes = (CompetitionOrganiserPermission,)
+
+    def get_queryset(self):
+        queryset = super().get_queryset()
+        if self.action == 'list':
+            # Join namiesto Solution.filter_modifiable: vnorené poddotazy sú pomalé
+            queryset = queryset.filter(
+                problem__series__semester__competition__in=Competition.filter_modifiable(
+                    Competition.objects.all(), self.request.user))
+        return queryset
+
+    def perform_create(self, serializer):
+        self._check_can_modify_targets(serializer.validated_data)
+        serializer.save()
+
+    def perform_update(self, serializer):
+        self._check_can_modify_targets(serializer.validated_data)
+        serializer.save()
+
+    def _check_can_modify_targets(self, validated_data):
+        """Riešenie nemožno vytvoriť ani presunúť do cudzej súťaže"""
+        for field in ('problem', 'semester_registration'):
+            target = validated_data.get(field)
+            if target is not None and not target.can_user_modify(self.request.user):
+                raise exceptions.PermissionDenied(
+                    'Nedostatočné práva na úpravu tohoto objektu')
 
     @action(methods=['post'], detail=True, url_path='add-positive-vote',
-            permission_classes=[IsAdminUser])
+            permission_classes=[CompetitionOrganiserPermission])
     def add_positive_vote(self, request, pk=None):
         """Pridá riešeniu kladný hlas"""
         self.get_object().set_vote(Vote.POSITIVE)
         return Response('Pridaný pozitívny hlas.', status=status.HTTP_200_OK)
 
     @action(methods=['post'], detail=True, url_path='add-negative-vote',
-            permission_classes=[IsAdminUser])
+            permission_classes=[CompetitionOrganiserPermission])
     def add_negative_vote(self, request, pk=None):
         """Pridá riešeniu negatívny hlas"""
         self.get_object().set_vote(Vote.NEGATIVE)
         return Response('Pridaný negatívny hlas.', status=status.HTTP_200_OK)
 
     @action(methods=['post'], detail=True, url_path='remove-vote',
-            permission_classes=[IsAdminUser])
+            permission_classes=[CompetitionOrganiserPermission])
     def remove_vote(self, request, pk=None):
         """Odoberie riešeniu hlas"""
         self.get_object().set_vote(Vote.NONE)
@@ -1111,20 +1145,23 @@ class SemesterViewSet(ModelViewSetWithSerializerContext):
         current_results = semester_results(semester)
         return Response(current_results, status=status.HTTP_200_OK)
 
-    @action(methods=['get'], detail=True, permission_classes=[IsAdminUser])
+    @action(methods=['get'], detail=True,
+            permission_classes=[CompetitionOrganiserPermission])
     def schools(self, request, pk=None):
         """Vráti školy, ktorých žiaci boli zapojený do semestra"""
-        schools = School.objects.filter(eventregistration__event=pk)\
+        semester = self.get_object()
+        schools = School.objects.filter(eventregistration__event=semester)\
             .distinct()\
             .order_by('city', 'street')
         serializer = SchoolSerializer(schools, many=True)
         return Response(serializer.data)
 
     @action(methods=['get'], detail=True,
-            url_path='offline-schools', permission_classes=[IsAdminUser])
+            url_path='offline-schools', permission_classes=[CompetitionOrganiserPermission])
     def offline_schools(self, request, pk=None):
         """Vráti školy, ktorých aspoň nejaký žiaci odovzdali papierové riešenia"""
-        schools = School.objects.filter(eventregistration__event=pk)\
+        semester = self.get_object()
+        schools = School.objects.filter(eventregistration__event=semester)\
             .filter(eventregistration__solution__is_online=False)\
             .distinct()\
             .order_by('city', 'street')
@@ -1133,7 +1170,7 @@ class SemesterViewSet(ModelViewSetWithSerializerContext):
 
     @action(methods=['get'], detail=True,
             url_path=r'invitations/(?P<num_participants>\d+)/(?P<num_substitutes>\d+)',
-            permission_classes=[IsAdminUser])
+            permission_classes=[CompetitionOrganiserPermission])
     def invitations(self, request, pk=None, num_participants=32, num_substitutes=20):
         """Vráti TeXovský kus zdrojáku pre výrobu pozvánky na sústredenie pre účastníka"""
         semester = self.get_object()
@@ -1151,7 +1188,7 @@ class SemesterViewSet(ModelViewSetWithSerializerContext):
 
     @action(methods=['get'], detail=True,
             url_path=r'school-invitations/(?P<num_participants>\d+)/(?P<num_substitutes>\d+)',
-            permission_classes=[IsAdminUser])
+            permission_classes=[CompetitionOrganiserPermission])
     def school_invitations(self, request, pk=None, num_participants=32, num_substitutes=20):
         """Vráti TeXovský kus zdrojáku pre výrobu pozvánky na sústredenie pre školu"""
         num_participants = int(num_participants)
@@ -1210,14 +1247,15 @@ class SemesterViewSet(ModelViewSetWithSerializerContext):
         serializer = ProfileExportSerializer(profiles, many=True)
         return serializer
 
-    @action(methods=['get'], detail=True, permission_classes=[IsAdminUser])
+    @action(methods=['get'], detail=True,
+            permission_classes=[CompetitionOrganiserPermission])
     def participants(self, request, pk=None):
         """Vráti všetkých užívateľov zapojených do semestra"""
         serializer = self.__get_participants()
         return Response(serializer.data)
 
     @action(methods=['get'], detail=True, url_path='participants-export',
-            permission_classes=[IsAdminUser])
+            permission_classes=[CompetitionOrganiserPermission])
     def participants_export(self, request, pk=None):
         """Vráti všetkých užívateľov zapojených do semestra"""
         semester = self.get_object()
