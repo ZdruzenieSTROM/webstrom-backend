@@ -152,7 +152,7 @@ class FileUploadViewSet(viewsets.ModelViewSet):
     queryset = FileUpload.objects.all()
     filter_backends = [DjangoFilterBackend,
                        filters.SearchFilter, filters.OrderingFilter]
-    permission_classes = (IsAdminOrReadOnly,)
+    permission_classes = (IsAdminUser,)
 
 
 class FlatPageViewSet(viewsets.ModelViewSet):
