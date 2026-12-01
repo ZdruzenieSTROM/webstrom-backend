@@ -13,7 +13,8 @@ def get_app_fixtures(app_list):
 
     for app in app_list:
         fixtures_dir = os.path.join(BASE_DIR, app, 'fixtures')
-        fixtures_files = map(str, Path(fixtures_dir).rglob('*.json'))
+        # Rovnaké pk vo viacerých súboroch: neskorší vyhráva, preto pevné poradie
+        fixtures_files = sorted(map(str, Path(fixtures_dir).rglob('*.json')))
         for file in fixtures_files:
             fixtures.append(file)
 
