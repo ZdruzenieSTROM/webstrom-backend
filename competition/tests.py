@@ -1,4 +1,5 @@
 # pylint: disable=too-many-lines
+import json
 import shutil
 import tempfile
 import zipfile
@@ -1298,6 +1299,42 @@ class TestSemesterParticipantsPermissions(APITestCase, PermissionTestMixin):
                     with self.subTest(url=url, method=method, user=user_type):
                         response = getattr(self.get_client(user_type), method)(url)
                         self.assertEqual(response.status_code, status)
+
+
+class TestSemesterParticipantsExport(APITestCase, PermissionTestMixin):
+    '''Export účastníkov z historického semestra'''
+
+    fixtures = get_app_fixtures([
+        'base',
+        'user',
+        'personal',
+        'competition'
+    ])
+
+    def setUp(self):
+        self.create_users()
+        self.semester = models.Solution.objects.get(pk=0).semester_registration.event.semester
+        self.url = f'/api/competition/semester/{self.semester.pk}/participants-export/'
+
+    def test_historical_semester(self):
+        '''Historický semester nemá riešenia ani id riešiteľov, export sa odmietne'''
+        client = self.get_client('strom')
+        self.assertEqual(client.get(self.url).status_code, 200)
+        rows = semester_results(self.semester)
+        for row in rows:
+            registration = row['registration']
+            row['registration'] = {
+                'school': registration['school'],
+                'grade': registration['grade'],
+                'profile': {key: registration['profile'][key]
+                            for key in ('first_name', 'last_name')},
+            }
+        self.semester.frozen_results = json.dumps(rows)
+        self.semester.save()
+        models.Solution.objects.filter(problem__series__semester=self.semester).delete()
+
+        response = client.get(self.url)
+        self.assertContains(response, 'nie je zoznam riešiteľov dostupný', status_code=404)
 
 
 class TestEventRegistrationPermissions(APITestCase, PermissionTestMixin):

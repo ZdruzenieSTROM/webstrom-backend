@@ -1221,6 +1221,13 @@ class SemesterViewSet(ModelViewSetWithSerializerContext):
     def participants_export(self, request, pk=None):
         """Vráti všetkých užívateľov zapojených do semestra"""
         semester = self.get_object()
+        # Historické semestre majú iba uloženú výsledkovku, bez riešení a id riešiteľov
+        solutions = Solution.objects.filter(problem__series__semester=semester)
+        if semester.complete and not solutions.exists():
+            return HttpResponse(
+                'Pre tento historický semester nie je zoznam riešiteľov dostupný.',
+                status=status.HTTP_404_NOT_FOUND,
+                content_type='text/plain; charset=utf-8')
         ordered_profile_ids = [
             row['registration']['profile']['id']
             for row in semester_results(semester)
